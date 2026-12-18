@@ -717,15 +717,17 @@ class _HomeScreenState extends State<HomeScreen>
     _loadUserPreferredGenres();
     _loadFavoriteKeys();
 
-    // Connect scanner stream so scanner is visible on For You instead of hidden in background
+    // Silent background scan: progress banner rebuilds in isolation via
+    // ListenableBuilder; here we only react when scanning starts/stops,
+    // never setState on every progress tick (rebuild storm = lag).
     _isScannerActive = AudioScannerService.instance.isScanning;
     _scanProgressSub =
         AudioScannerService.instance.progressStream.listen((progress) {
       if (!mounted) return;
-      setState(() {
-        _scanProgress = progress;
-        _isScannerActive = progress.isScanning;
-      });
+      _scanProgress = progress;
+      if (_isScannerActive != progress.isScanning) {
+        setState(() => _isScannerActive = progress.isScanning);
+      }
       if (!progress.isScanning) {
         _onRepositoryUpdated();
       }
@@ -1481,26 +1483,28 @@ class _HomeScreenState extends State<HomeScreen>
 
   Future<void> _autoFirstRunScan(SharedPreferences prefs) async {
     if (!mounted) return;
-    setState(() => _isFirstRunScanning = true);
+    // Silent background scan: never block the home UI waiting for it.
+    // Results land via the repository listener when the scan finishes.
+    _isFirstRunScanning = true;
     try {
       final scanner = AudioScannerService.instance;
       final perm = await scanner.requestPermissions();
-      List<Track> tracks = [];
+      if (mounted) setState(() => _hasPermission = perm);
       if (perm) {
-        await scanner.scan(isRescan: false);
-        tracks = await AudioRepository.instance.getMusicOnlyTracks();
-        await prefs.setBool('has_scanned_library', true);
+        unawaited(scanner.scan(isRescan: false).then((_) async {
+          await prefs.setBool('has_scanned_library', true);
+          _isFirstRunScanning = false;
+          if (mounted) _onRepositoryUpdated();
+        }).catchError((Object e) {
+          _isFirstRunScanning = false;
+          debugPrint('HomeScreen: background first-run scan error: $e');
+        }));
+      } else {
+        _isFirstRunScanning = false;
       }
-      if (!mounted) return;
-      setState(() {
-        _hasPermission = perm;
-        _localTracks = tracks;
-        _processDeviceData();
-      });
     } catch (e, st) {
+      _isFirstRunScanning = false;
       debugPrint('HomeScreen: Error during _autoFirstRunScan: $e\n$st');
-    } finally {
-      if (mounted) setState(() => _isFirstRunScanning = false);
     }
   }
 
@@ -1742,7 +1746,9 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Widget _buildBody(bool isDark) {
-    if (_isScannerActive || _isFirstRunScanning || (_isLoading && _activeTracks.isEmpty)) {
+    // Scan runs silently in background (subtle banner only); it must
+    // never replace/block the home UI.
+    if (_isLoading && _activeTracks.isEmpty && !_isScannerActive && !_isFirstRunScanning) {
       return _HomeScanningVisualizer(
         accentColor: widget.accentColor,
         isDark: isDark,

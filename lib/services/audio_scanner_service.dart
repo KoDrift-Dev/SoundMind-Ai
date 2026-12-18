@@ -767,8 +767,21 @@ class AudioScannerService extends ChangeNotifier {
     }
   }
 
+  DateTime _lastProgressEmit = DateTime.fromMillisecondsSinceEpoch(0);
+
   void _updateProgress(ScanProgress progress) {
     _currentProgress = progress;
+    // Silent background scan: throttle intermediate progress to max
+    // 2 emits/sec so listeners never cause rebuild storms / UI lag.
+    // Start, finish and error states always emit immediately.
+    final isIntermediate = progress.isScanning && progress.scannedCount > 0;
+    final now = DateTime.now();
+    if (isIntermediate &&
+        now.difference(_lastProgressEmit) <
+            const Duration(milliseconds: 500)) {
+      return;
+    }
+    _lastProgressEmit = now;
     _progressController.add(progress);
     notifyListeners();
   }

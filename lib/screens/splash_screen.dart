@@ -30,6 +30,9 @@ class _SplashScreenState extends State<SplashScreen>
 
   bool _needsPermission = false;
   bool _isRequestingPermission = false;
+  bool _navigated = false;
+  bool _checkCompleted = false;
+  Timer? _watchdog;
 
   @override
   void initState() {
@@ -64,30 +67,50 @@ class _SplashScreenState extends State<SplashScreen>
     );
 
     _fadeController.forward();
+    // Watchdog: splash must never hang on the logo. If the init/permission
+    // check below has not completed in 8s (hung platform channel), go to
+    // the next screen anyway; scan can start later from the library.
+    _watchdog = Timer(const Duration(seconds: 8), () {
+      if (!mounted || _navigated || _checkCompleted) return;
+      debugPrint('SplashScreen watchdog: init check hung, navigating anyway');
+      _navigateToNextScreen();
+    });
     _checkInitialAccessAndInit();
   }
 
   Future<void> _checkInitialAccessAndInit() async {
     try {
-      await UserPreferencesService.instance.init();
+      await UserPreferencesService.instance
+          .init()
+          .timeout(const Duration(seconds: 5));
 
       // Check if permission is already granted
-      final hasPermission = await AudioScannerService.instance.checkPermissions();
+      final hasPermission = await AudioScannerService.instance
+          .checkPermissions()
+          .timeout(const Duration(seconds: 5));
 
+      _checkCompleted = true;
       if (!hasPermission) {
-        if (!mounted) return;
+        if (!mounted || _navigated) return;
         setState(() {
           _needsPermission = true;
         });
       } else {
         // Permission already granted: launch background scan and proceed
-        unawaited(Future<void>.delayed(const Duration(seconds: 3), () => AudioScannerService.instance.scan()));
+        unawaited(Future<void>.delayed(const Duration(seconds: 3),
+            () => AudioScannerService.instance.scan().catchError((Object e) {
+                  debugPrint('SplashScreen background scan error: $e');
+                })));
         await Future.delayed(const Duration(milliseconds: 2200));
         if (!mounted) return;
         _navigateToNextScreen();
       }
     } catch (e, st) {
+      // Never leave the user on the logo because init/permission failed.
       debugPrint('SplashScreen _checkInitialAccessAndInit error: $e\n$st');
+      _checkCompleted = true;
+      if (!mounted) return;
+      _navigateToNextScreen();
     }
   }
 
@@ -97,10 +120,15 @@ class _SplashScreenState extends State<SplashScreen>
     HapticFeedback.mediumImpact();
 
     try {
-      final granted = await AudioScannerService.instance.requestPermissions();
+      final granted = await AudioScannerService.instance
+          .requestPermissions()
+          .timeout(const Duration(seconds: 30), onTimeout: () => false);
       if (granted) {
         // Kick off background scan immediately so files are fetched while user transitions
-        unawaited(Future<void>.delayed(const Duration(seconds: 3), () => AudioScannerService.instance.scan()));
+        unawaited(Future<void>.delayed(const Duration(seconds: 3),
+            () => AudioScannerService.instance.scan().catchError((Object e) {
+                  debugPrint('SplashScreen background scan error: $e');
+                })));
       }
     } catch (e) {
       debugPrint('SplashScreen: Error requesting permissions: $e');
@@ -116,6 +144,9 @@ class _SplashScreenState extends State<SplashScreen>
   }
 
   void _navigateToNextScreen() {
+    if (_navigated || !mounted) return;
+    _navigated = true;
+    _watchdog?.cancel();
     final isOnboarded =
         UserPreferencesService.instance.isOnboardingCompleted;
     final isGenreOnboarded =
@@ -149,6 +180,7 @@ class _SplashScreenState extends State<SplashScreen>
 
   @override
   void dispose() {
+    _watchdog?.cancel();
     _pulseController.dispose();
     _rotationController.dispose();
     _fadeController.dispose();
