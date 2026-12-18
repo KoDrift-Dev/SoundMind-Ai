@@ -819,56 +819,92 @@ class YoutubeService {
   /// (androidSdkless) hanging used to burn the whole 15s timeout and
   /// fail playback; now clients race in parallel waves with a short
   /// per-attempt timeout and the first usable manifest wins.
+  // androidMusic dropped: its endpoint now answers HTTP 400 for every
+  // video (verified 18 Dec 2026), it only burned budget. safari/android
+  // added — different client families fail independently under
+  // YouTube's bot-check ("Sign in to confirm you're not a bot"), which
+  // is what VideoUnavailableException actually meant for public videos
+  // like kw4tT7SCmaY (Afreen Afreen, Coke Studio).
   static List<YoutubeApiClient> get _streamClients => [
-        YoutubeApiClient.androidSdkless,
         YoutubeApiClient.androidVr,
-        YoutubeApiClient.ios,
+        YoutubeApiClient.androidSdkless,
         YoutubeApiClient.tv,
-        YoutubeApiClient.androidMusic,
+        YoutubeApiClient.safari,
+        YoutubeApiClient.ios,
         YoutubeApiClient.mweb,
+        YoutubeApiClient.android,
       ];
 
   YoutubeApiClient? _lastWinningClient;
 
   Future<StreamManifest?> _manifestWithClient(
       String videoId, YoutubeApiClient client,
-      {Duration timeout = const Duration(seconds: 4)}) async {
+      {Duration timeout = const Duration(seconds: 4),
+      bool requireWatchPage = false}) async {
     try {
       final manifest = await _yt.videos.streamsClient
-          .getManifest(videoId, ytClients: [client])
+          .getManifest(videoId,
+              ytClients: [client], requireWatchPage: requireWatchPage)
           .timeout(timeout);
       if (manifest.muxed.isEmpty && manifest.audioOnly.isEmpty) return null;
       return manifest;
     } catch (e) {
-      debugPrint('YoutubeService: manifest client failed for $videoId (${e.runtimeType})');
+      // Log the reason, not just the type: VideoUnplayableException
+      // carries "Sign in to confirm you're not a bot" vs a real
+      // restriction — very different problems, same exception family.
+      final reason = e.toString().replaceAll('\n', ' ');
+      debugPrint(
+          'YoutubeService: manifest client failed for $videoId wp=$requireWatchPage (${e.runtimeType}): ${reason.length > 160 ? reason.substring(0, 160) : reason}');
       return null;
     }
   }
 
   /// Sequential fastest-first (last winner first): parallel waves of 3
   /// saturated weak networks so ALL clients timed out together. One
-  /// client at a time gets the full bandwidth; 4s each, 10s budget.
+  /// client at a time gets the full bandwidth.
+  ///
+  /// Two passes: pass 1 skips the watch page (requireWatchPage:false) —
+  /// faster, and the watch page is itself bot-checked. If every client
+  /// is rejected there, pass 2 retries the strongest clients WITH the
+  /// watch page, which attaches its cookies + X-Goog-Visitor-Id to the
+  /// player request; on a residential IP that session often passes the
+  /// bot-check that bare API calls fail. Total budget 14s.
   Future<StreamManifest?> _fetchManifestFast(String videoId) async {
     final clients = List<YoutubeApiClient>.of(_streamClients);
     final winner = _lastWinningClient;
     if (winner != null && clients.remove(winner)) clients.insert(0, winner);
     final sw = Stopwatch()..start();
-    const budget = Duration(seconds: 10);
-    for (final client in clients) {
-      final remaining = budget - sw.elapsed;
-      if (remaining <= const Duration(milliseconds: 800)) break;
-      final perClient = remaining < const Duration(seconds: 4)
-          ? remaining
-          : const Duration(seconds: 4);
-      final manifest =
-          await _manifestWithClient(videoId, client, timeout: perClient);
-      if (manifest != null) {
-        _lastWinningClient = client;
-        _noteNetSuccess();
-        return manifest;
+    const budget = Duration(seconds: 14);
+
+    Future<StreamManifest?> tryClients(
+        List<YoutubeApiClient> list, bool watchPage, Duration perClientMax) async {
+      for (final client in list) {
+        final remaining = budget - sw.elapsed;
+        if (remaining <= const Duration(milliseconds: 800)) return null;
+        final perClient = remaining < perClientMax ? remaining : perClientMax;
+        final manifest = await _manifestWithClient(videoId, client,
+            timeout: perClient, requireWatchPage: watchPage);
+        if (manifest != null) {
+          _lastWinningClient = client;
+          _noteNetSuccess();
+          return manifest;
+        }
       }
+      return null;
     }
-    return null;
+
+    final fast = await tryClients(clients, false, const Duration(seconds: 3));
+    if (fast != null) return fast;
+    return tryClients(
+      [
+        YoutubeApiClient.tv,
+        YoutubeApiClient.safari,
+        YoutubeApiClient.androidSdkless,
+        YoutubeApiClient.androidVr,
+      ],
+      true,
+      const Duration(seconds: 5),
+    );
   }
 
   String? _pickStreamUrl(StreamManifest manifest) {

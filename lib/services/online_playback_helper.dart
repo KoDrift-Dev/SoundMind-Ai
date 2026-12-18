@@ -38,9 +38,12 @@ class OnlinePlaybackHelper {
     onPlaySelected([pendingTrack], 0);
     onSuccess?.call();
 
-    // 3. Resolve audio stream URL asynchronously in the background
+    // 3. Resolve audio stream URL asynchronously in the background.
+    // If YouTube bot-checks this exact upload (VideoUnavailable on a
+    // public video), don't dead-end: search the same title/artist and
+    // play an alternate upload of the same song instead.
     debugPrint('OnlinePlaybackHelper: Resolving stream URL for video ${track.id} in background');
-    youtubeService.getAudioStreamUrl(track.id).then((streamUrl) {
+    _resolveWithAlternate(track, youtubeService).then((streamUrl) {
       if (streamUrl != null && streamUrl.isNotEmpty) {
         AudioPlayerService.instance.hydratePendingTrack(streamUrl);
       } else {
@@ -60,5 +63,32 @@ class OnlinePlaybackHelper {
     });
 
     return true;
+  }
+
+  static Future<String?> _resolveWithAlternate(
+      OnlineSearchResult track, YoutubeService youtubeService) async {
+    final direct = await youtubeService.getAudioStreamUrl(track.id);
+    if (direct != null && direct.isNotEmpty) return direct;
+
+    debugPrint(
+        'OnlinePlaybackHelper: ${track.id} unavailable, searching alternate upload for "${track.title}"');
+    try {
+      final query = '${track.title} ${track.artist}'.trim();
+      final results = await youtubeService
+          .searchVideos(query)
+          .timeout(const Duration(seconds: 10));
+      var tried = 0;
+      for (final alt in results) {
+        if (alt.id == track.id || alt.id.isEmpty) continue;
+        if (++tried > 3) break;
+        debugPrint(
+            'OnlinePlaybackHelper: trying alternate ${alt.id} "${alt.title}"');
+        final url = await youtubeService.getAudioStreamUrl(alt.id);
+        if (url != null && url.isNotEmpty) return url;
+      }
+    } catch (e) {
+      debugPrint('OnlinePlaybackHelper: alternate search failed: $e');
+    }
+    return null;
   }
 }
