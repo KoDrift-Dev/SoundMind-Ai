@@ -10,6 +10,7 @@ import '../models/track.dart';
 import '../repositories/audio_repository.dart';
 import 'equalizer_service.dart';
 import 'youtube_service.dart';
+import 'taste_profile_service.dart';
 
 /// Supported Audio Boost levels, shown to the user as percentages.
 /// These NEVER touch `player.volume` (which must stay within 0.0-1.0).
@@ -108,6 +109,12 @@ class AudioPlayerService extends ChangeNotifier {
 
   bool _initialized = false;
 
+  // ── Taste learning: previous track + how much of it was heard ──
+  Track? _tastePrevTrack;
+  Duration _tasteLastPosition = Duration.zero;
+  Duration? _tasteLastDuration;
+  DateTime? _tasteTrackStartedAt;
+
   AudioPlayerService._internal() {
     // player.volume is a fixed unity gain — never surfaced to the UI —
     // so nothing can ever feed an out-of-range value into a 0.0-1.0 Slider.
@@ -126,6 +133,8 @@ class AudioPlayerService extends ChangeNotifier {
     // A-B repeat, guarded against re-entrant seeks (positionStream can
     // emit again before an in-flight seek resolves).
     player.positionStream.listen((pos) async {
+      _tasteLastPosition = pos;
+      _tasteLastDuration = player.duration;
       final a = abPointA;
       final b = abPointB;
       if (a == null || b == null || _abSeekInFlight) return;
@@ -153,6 +162,9 @@ class AudioPlayerService extends ChangeNotifier {
 
     // Auto-advance when track finishes if at the end of queue and auto-next is enabled
     player.processingStateStream.listen((state) {
+      if (state == ProcessingState.completed) {
+        _recordTasteForPrevious(completed: true);
+      }
       if (state == ProcessingState.completed && _isAutoNextEnabled) {
         debugPrint('AudioPlayerService: Track completed with auto-next active');
         _handleAutoNextAtEnd();
@@ -169,6 +181,7 @@ class AudioPlayerService extends ChangeNotifier {
 
       if (index != null && index >= 0 && index < currentPlaylist.length) {
         final track = currentPlaylist[index];
+        _recordTasteForPrevious(nextTrack: track);
         
         // Remove track if it exists to bubble it to the top
         _playbackHistory.removeWhere((t) => t.id == track.id);
@@ -625,6 +638,40 @@ class AudioPlayerService extends ChangeNotifier {
     }
   }
 
+  /// Feeds the finished/skipped previous track into the taste profile.
+  /// Fire-and-forget: learning must never block playback or UI.
+  void _recordTasteForPrevious({Track? nextTrack, bool completed = false}) {
+    final prev = _tastePrevTrack;
+    if (prev != null && prev.title.isNotEmpty) {
+      final durSec = _tasteLastDuration?.inSeconds ??
+          ((prev.duration ?? 0) > 10000
+              ? (prev.duration! ~/ 1000)
+              : (prev.duration ?? 0));
+      final listened = _tasteTrackStartedAt == null
+          ? _tasteLastPosition.inSeconds
+          : DateTime.now().difference(_tasteTrackStartedAt!).inSeconds;
+      final completion = completed
+          ? 1.0
+          : (durSec > 0
+              ? (_tasteLastPosition.inSeconds / durSec).clamp(0.0, 1.0)
+              : 0.0);
+      final isRepeat = nextTrack != null &&
+          ((prev.id != null && prev.id == nextTrack.id) ||
+              (prev.onlineId != null && prev.onlineId == nextTrack.onlineId) ||
+              (prev.title == nextTrack.title && prev.artist == nextTrack.artist));
+      unawaited(TasteProfileService.instance.recordTrackPlay(
+        prev,
+        completion: completion.toDouble(),
+        listenedSeconds: listened,
+        isRepeat: isRepeat,
+      ));
+    }
+    _tastePrevTrack = nextTrack;
+    _tasteLastPosition = Duration.zero;
+    _tasteLastDuration = null;
+    _tasteTrackStartedAt = DateTime.now();
+  }
+
   /// Toggles favorite state with cross-instance synchronization and database persistence.
   Future<void> toggleFavorite(Track track) async {
     final newFav = !track.isFavorite;
@@ -644,6 +691,12 @@ class AudioPlayerService extends ChangeNotifier {
     }
 
     await AudioRepository.instance.toggleFavoriteTrack(track, newFav);
+    unawaited(TasteProfileService.instance.recordFavorite(
+      title: track.title,
+      artist: track.artist,
+      genre: track.genre,
+      isFavorite: newFav,
+    ));
     notifyListeners();
   }
 

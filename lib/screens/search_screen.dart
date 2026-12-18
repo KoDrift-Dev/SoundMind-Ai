@@ -13,6 +13,7 @@ import '../core/constants/app_typography.dart';
 import '../models/track.dart';
 import '../repositories/audio_repository.dart';
 import '../services/audio_library_service.dart';
+import '../services/taste_profile_service.dart';
 import '../widgets/track_artwork.dart';
 import '../online/models/online_search_result.dart';
 import '../services/youtube_service.dart';
@@ -505,6 +506,7 @@ class _SearchScreenState extends State<SearchScreen>
         target.removeRange(50, target.length);
       }
       await prefs.setString(key, jsonEncode(target));
+      TasteProfileService.instance.recordSearch(cleanTerm);
     } catch (_) {}
   }
 

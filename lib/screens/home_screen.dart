@@ -26,6 +26,7 @@ import '../online/models/online_search_result.dart';
 import '../services/youtube_service.dart';
 import '../services/online_playback_helper.dart';
 import '../services/audio_player_service.dart';
+import '../services/taste_profile_service.dart';
 import '../utils/duration_formatter.dart';
 import '../widgets/online_section_error_widget.dart';
 import '../widgets/track_action_menu.dart';
@@ -629,6 +630,15 @@ class _HomeScreenState extends State<HomeScreen>
   List<OnlineSearchResult> _featuredOnlinePool = [];
   List<OnlineSearchResult> _popularOnlinePool = [];
   List<OnlineSearchResult> _yourMusicOnlinePool = [];
+  List<OnlineSearchResult> _newReleasesPool = [];
+  List<OnlineSearchResult> _becausePool = [];
+  String? _becauseArtist;
+  List<OnlineSearchResult> _topGenrePool = [];
+  String? _topGenreLabel;
+  // Infinite "More For You" tail: paginated personalized queries.
+  List<OnlineSearchResult> _moreForYouPool = [];
+  int _moreForYouPage = 1;
+  bool _isLoadingMoreForYou = false;
   final YoutubeService _youtubeService = YoutubeService();
 
   // Online Tab dedicated state
@@ -864,6 +874,13 @@ class _HomeScreenState extends State<HomeScreen>
   Future<void> _loadOnlineFeedPool() async {
     try {
       final preferred = UserPreferencesService.instance.getPreferredGenres();
+      final taste = TasteProfileService.instance;
+      await taste.ensureLoaded();
+      // Cold start (genres skipped, no history): general feed —
+      // trending + latest + rotating mixed genres, never empty.
+      // With a profile: top artists/genres drive the queries and
+      // every pool is taste-ranked (match first, then trending/latest).
+      final personalized = taste.personalizedQueries();
 
       // Each pool rotates to a different result page than last refresh,
       // so the same queries return genuinely new songs every time.
@@ -881,18 +898,24 @@ class _HomeScreenState extends State<HomeScreen>
 
       // Queries run in parallel (searchVideosPage keeps no shared state),
       // so rotating to deeper pages stays fast on refresh.
+      final featuredQueries = personalized.isNotEmpty
+          ? personalized.take(3).toList()
+          : featuredGenres
+              .take(3)
+              .map((g) => '${YoutubeService.queryForGenre(g)} featured hits')
+              .toList();
       final featuredResults = await Future.wait(
-        featuredGenres.take(3).map((genre) => _safeFeedSearch(
+        featuredQueries.map((query) => _safeFeedSearch(
               _youtubeService.searchVideosPage(
-                '${YoutubeService.queryForGenre(genre)} featured hits',
+                query,
                 page: featuredPage,
-                targetGenre: genre,
+                targetGenre: 'Trending',
               ),
-              'Featured "$genre"',
+              'Featured "$query"',
             )),
       );
       final List<OnlineSearchResult> featuredCombined =
-          featuredResults.expand((r) => r).toList()..shuffle();
+          taste.rankOnline(featuredResults.expand((r) => r).toList());
 
       // 2. Popular Songs Pool: two different trending queries each refresh
       final trendingQueries = List<String>.from(_trendingQueryVariants)
@@ -907,12 +930,14 @@ class _HomeScreenState extends State<HomeScreen>
               'Popular "$query"',
             )),
       );
-      final List<OnlineSearchResult> popularCombined =
-          popularResults.expand((r) => r).toList()..shuffle();
+      final List<OnlineSearchResult> popularCombined = taste.rankOnline(
+          popularResults.expand((r) => r).toList(),
+          sourceBoost: 6);
 
       // 3. Your Music Pool: genres shuffled before picking, so different
       // genres are queried on every refresh
       final Set<String> topGenres = {
+        ...taste.topGenres.take(3).map((e) => e.key),
         ...preferred,
         'Coke Studio',
         'Bollywood',
@@ -933,7 +958,44 @@ class _HomeScreenState extends State<HomeScreen>
             )),
       );
       final List<OnlineSearchResult> yourMusicCombined =
-          yourMusicResults.expand((r) => r).toList()..shuffle();
+          taste.rankOnline(yourMusicResults.expand((r) => r).toList());
+
+      // 4. New Releases: latest songs, taste-ranked on top.
+      final newReleaseResults = await Future.wait(
+        const [
+          'new Pakistani songs 2026 latest release',
+          'Bollywood new songs 2026 latest',
+        ].map((query) => _safeFeedSearch(
+              _youtubeService.searchVideosPage(query,
+                  page: popularPage, targetGenre: 'Trending'),
+              'New Releases "$query"',
+            )),
+      );
+      final newReleasesCombined = taste.rankOnline(
+          newReleaseResults.expand((r) => r).toList(),
+          sourceBoost: 8);
+
+      // 5. Because you listened to X / Your Top Genre (profile only).
+      final becauseArtist = taste.becauseArtist;
+      final becauseResults = becauseArtist == null
+          ? <OnlineSearchResult>[]
+          : await _safeFeedSearch(
+              _youtubeService.searchVideosPage(
+                  '$becauseArtist songs similar artists',
+                  page: featuredPage,
+                  targetGenre: 'Trending'),
+              'Because "$becauseArtist"',
+            );
+      final topGenre = taste.topGenreLabel;
+      final topGenreResults = topGenre == null
+          ? <OnlineSearchResult>[]
+          : await _safeFeedSearch(
+              _youtubeService.searchVideosPage(
+                  YoutubeService.queryForGenre(topGenre),
+                  page: yourMusicPage,
+                  targetGenre: topGenre),
+              'Top Genre "$topGenre"',
+            );
 
       // Drop songs the previous refresh already showed, so every refresh
       // is visibly new even when YouTube re-ranks and repeats a few videos.
@@ -944,19 +1006,28 @@ class _HomeScreenState extends State<HomeScreen>
       final freshYourMusic =
           _dropPreviouslyShown(yourMusicCombined, 20, _lastFeedOnlineIds);
 
-      final fullPool = [
+      final fullPool = taste.rankOnline([
         ...freshFeatured,
         ...freshPopular,
         ...freshYourMusic,
-      ];
-      fullPool.shuffle();
+      ]);
 
       if (mounted) {
         setState(() {
-          _featuredOnlinePool = freshFeatured.take(30).toList();
-          _popularOnlinePool = freshPopular.take(30).toList();
-          _yourMusicOnlinePool = freshYourMusic.take(40).toList();
-          _onlineFeedPool = fullPool.take(60).toList();
+          _featuredOnlinePool = freshFeatured.take(40).toList();
+          _popularOnlinePool = freshPopular.take(40).toList();
+          _yourMusicOnlinePool = freshYourMusic.take(60).toList();
+          _onlineFeedPool = fullPool.take(80).toList();
+          _newReleasesPool =
+              _dropPreviouslyShown(newReleasesCombined, 12, _lastFeedOnlineIds)
+                  .take(30)
+                  .toList();
+          _becausePool = taste.rankOnline(becauseResults).take(24).toList();
+          _becauseArtist = becauseArtist;
+          _topGenrePool = taste.rankOnline(topGenreResults).take(24).toList();
+          _topGenreLabel = topGenre;
+          _moreForYouPool = [];
+          _moreForYouPage = 1;
         });
         _lastFeedOnlineIds = fullPool.map((t) => t.id).toSet();
       }
@@ -967,6 +1038,48 @@ class _HomeScreenState extends State<HomeScreen>
     } catch (e, st) {
       debugPrint('HomeScreen: _loadOnlineFeedPool error: $e\n$st');
       // Graceful silent degradation on network / YouTube error
+    }
+  }
+
+  /// Infinite tail: next page of personalized (or general trending)
+  /// queries, appended deduped + taste-ranked. Triggered by scroll.
+  Future<void> _loadMoreForYou() async {
+    if (_isLoadingMoreForYou || _selectedTabIndex != 0) return;
+    _isLoadingMoreForYou = true;
+    try {
+      final taste = TasteProfileService.instance;
+      await taste.ensureLoaded();
+      final queries = taste.personalizedQueries();
+      final effective = queries.isNotEmpty
+          ? queries
+          : const [
+              'trending Pakistani and Indian hit songs latest',
+              'new songs 2026 Bollywood Punjabi hits',
+              'Coke Studio Pakistan hit songs',
+            ];
+      _moreForYouPage++;
+      final results = await Future.wait(
+        effective.take(3).map((q) => _safeFeedSearch(
+              _youtubeService.searchVideosPage(q,
+                  page: _moreForYouPage, targetGenre: 'Trending'),
+              'MoreForYou "$q"',
+            )),
+      );
+      if (!mounted) return;
+      final existing = {
+        ..._moreForYouPool.map((t) => t.id),
+        ..._onlineFeedPool.map((t) => t.id),
+      };
+      final fresh = taste
+          .rankOnline(results.expand((r) => r).toList(), sourceBoost: 3)
+          .where((t) => !existing.contains(t.id))
+          .toList();
+      if (fresh.isNotEmpty) {
+        setState(() => _moreForYouPool = [..._moreForYouPool, ...fresh]);
+      }
+    } catch (_) {
+    } finally {
+      _isLoadingMoreForYou = false;
     }
   }
 
@@ -1454,8 +1567,11 @@ class _HomeScreenState extends State<HomeScreen>
       final scanner = AudioScannerService.instance;
       final prefs = await SharedPreferences.getInstance();
 
-      // Check if permissions are already granted
-      final bool hasPerm = await scanner.checkPermissions();
+      // Check if permissions are already granted (bounded: a hung
+      // permission channel must not stall home init)
+      final bool hasPerm = await scanner
+          .checkPermissions()
+          .timeout(const Duration(seconds: 5), onTimeout: () => false);
 
       // Check existing tracks in local repository
       final existingTracks = await AudioRepository.instance.getMusicOnlyTracks();
@@ -1472,8 +1588,15 @@ class _HomeScreenState extends State<HomeScreen>
         return;
       }
 
-      // On first app start, or any start where local tracks are empty or permission not yet granted:
-      // Automatically request permissions and scan device library with skeleton loading
+      if (!hasPerm) {
+        // Splash already offered Grant/Skip. Never pop a permission
+        // dialog unprompted on home — that defeats Skip. The offline
+        // tab's Grant Access button requests it on the user's tap.
+        if (mounted) setState(() => _hasPermission = false);
+        return;
+      }
+
+      // Permission granted but library empty: silent background scan.
       await _autoFirstRunScan(prefs);
     } catch (e, st) {
       debugPrint('HomeScreen: Error checking first run scan: $e\n$st');
@@ -1488,7 +1611,10 @@ class _HomeScreenState extends State<HomeScreen>
     _isFirstRunScanning = true;
     try {
       final scanner = AudioScannerService.instance;
-      final perm = await scanner.requestPermissions();
+      // Check only — no dialog from a background path (see above).
+      final perm = await scanner
+          .checkPermissions()
+          .timeout(const Duration(seconds: 5), onTimeout: () => false);
       if (mounted) setState(() => _hasPermission = perm);
       if (perm) {
         unawaited(scanner.scan(isRescan: false).then((_) async {
@@ -1711,7 +1837,15 @@ class _HomeScreenState extends State<HomeScreen>
                   ? const Color(0xFF161B27)
                   : Colors.white,
               onRefresh: _handlePullToRefresh,
-              child: CustomScrollView(
+              child: NotificationListener<ScrollNotification>(
+                onNotification: (notification) {
+                  if (notification.metrics.pixels >=
+                      notification.metrics.maxScrollExtent - 900) {
+                    _loadMoreForYou();
+                  }
+                  return false;
+                },
+                child: CustomScrollView(
                 physics: const AlwaysScrollableScrollPhysics(
                     parent: BouncingScrollPhysics()),
                 slivers: [
@@ -1732,6 +1866,7 @@ class _HomeScreenState extends State<HomeScreen>
                     ),
                   ),
                 ],
+                ),
               ),
             ),
           ),
@@ -1884,6 +2019,12 @@ class _HomeScreenState extends State<HomeScreen>
       featuredOnlinePool: _featuredOnlinePool,
       popularOnlinePool: _popularOnlinePool,
       yourMusicOnlinePool: _yourMusicOnlinePool,
+      newReleasesPool: _newReleasesPool,
+      becausePool: _becausePool,
+      becauseArtist: _becauseArtist,
+      topGenrePool: _topGenrePool,
+      topGenreLabel: _topGenreLabel,
+      moreForYouPool: _moreForYouPool,
       youtubeService: _youtubeService,
       onPlaySelected: widget.onPlaySelected,
       onNavigateToLibrary: widget.onNavigateToLibrary,
@@ -2427,6 +2568,12 @@ class _HomeBody extends StatelessWidget {
   final List<OnlineSearchResult> featuredOnlinePool;
   final List<OnlineSearchResult> popularOnlinePool;
   final List<OnlineSearchResult> yourMusicOnlinePool;
+  final List<OnlineSearchResult> newReleasesPool;
+  final List<OnlineSearchResult> becausePool;
+  final String? becauseArtist;
+  final List<OnlineSearchResult> topGenrePool;
+  final String? topGenreLabel;
+  final List<OnlineSearchResult> moreForYouPool;
   final YoutubeService youtubeService;
   final void Function(List<Track>, int) onPlaySelected;
   final void Function(String?) onNavigateToLibrary;
@@ -2450,6 +2597,12 @@ class _HomeBody extends StatelessWidget {
     required this.featuredOnlinePool,
     required this.popularOnlinePool,
     required this.yourMusicOnlinePool,
+    this.newReleasesPool = const [],
+    this.becausePool = const [],
+    this.becauseArtist,
+    this.topGenrePool = const [],
+    this.topGenreLabel,
+    this.moreForYouPool = const [],
     required this.youtubeService,
     required this.onPlaySelected,
     required this.onNavigateToLibrary,
@@ -2533,6 +2686,27 @@ class _HomeBody extends StatelessWidget {
         .map((item) => item.localTrack!)
         .toList();
 
+    List<_HomeFeedItem> onlineSection(List<OnlineSearchResult> pool, int n) {
+      final items = <_HomeFeedItem>[];
+      for (final o in pool) {
+        final key = _onlineUniqueKey(o);
+        if (alreadyShown.contains(key)) continue;
+        alreadyShown.add(key);
+        items.add(_HomeFeedItem.online(o));
+        if (items.length >= n) break;
+      }
+      return items;
+    }
+
+    final newReleaseItems = onlineSection(newReleasesPool, 15);
+    final becauseItems = becauseArtist == null
+        ? const <_HomeFeedItem>[]
+        : onlineSection(becausePool, 15);
+    final topGenreItems = topGenreLabel == null
+        ? const <_HomeFeedItem>[]
+        : onlineSection(topGenrePool, 15);
+    final moreForYouItems = onlineSection(moreForYouPool, 60);
+
     // Recordings
     final recordings = groupedCollections['Recordings'] ?? [];
 
@@ -2555,7 +2729,7 @@ class _HomeBody extends StatelessWidget {
         // ── 1. Hero Carousel (Featured) ──
         if (featuredItems.isNotEmpty) ...[
           _SectionLabel(
-            label: 'Featured',
+            label: 'For You',
             icon: Icons.auto_awesome_rounded,
             accentColor: accentColor,
             onSeeAll: () {
@@ -2591,7 +2765,7 @@ class _HomeBody extends StatelessWidget {
         // ── 2. Popular Songs — compact horizontal cards ──
         if (popularItems.isNotEmpty) ...[
           _SectionLabel(
-            label: 'Popular Songs',
+            label: 'Trending Now',
             icon: Icons.trending_up_rounded,
             accentColor: accentColor,
             onSeeAll: () {
@@ -2613,6 +2787,24 @@ class _HomeBody extends StatelessWidget {
           _PopularSongsStrip(
             items: popularItems,
             localTracks: popularLocal,
+            accentColor: accentColor,
+            youtubeService: youtubeService,
+            onPlaySelected: onPlaySelected,
+          ),
+          const SizedBox(height: 32),
+        ],
+
+        // ── New Releases (latest, taste-ranked on top) ──
+        if (newReleaseItems.isNotEmpty) ...[
+          _SectionLabel(
+            label: 'New Releases',
+            icon: Icons.new_releases_rounded,
+            accentColor: accentColor,
+          ),
+          const SizedBox(height: 14),
+          _PopularSongsStrip(
+            items: newReleaseItems,
+            localTracks: const [],
             accentColor: accentColor,
             youtubeService: youtubeService,
             onPlaySelected: onPlaySelected,
@@ -2648,6 +2840,58 @@ class _HomeBody extends StatelessWidget {
           _MusicListSection(
             items: musicItems,
             localTracks: musicLocal,
+            accentColor: accentColor,
+            youtubeService: youtubeService,
+            onPlaySelected: onPlaySelected,
+          ),
+          const SizedBox(height: 32),
+        ],
+
+        if (becauseItems.isNotEmpty) ...[
+          _SectionLabel(
+            label: 'Because you listened to $becauseArtist',
+            icon: Icons.favorite_rounded,
+            accentColor: accentColor,
+          ),
+          const SizedBox(height: 14),
+          _PopularSongsStrip(
+            items: becauseItems,
+            localTracks: const [],
+            accentColor: accentColor,
+            youtubeService: youtubeService,
+            onPlaySelected: onPlaySelected,
+          ),
+          const SizedBox(height: 32),
+        ],
+
+        if (topGenreItems.isNotEmpty) ...[
+          _SectionLabel(
+            label: 'Your Top Genre · $topGenreLabel',
+            icon: Icons.emoji_events_rounded,
+            accentColor: accentColor,
+          ),
+          const SizedBox(height: 14),
+          _PopularSongsStrip(
+            items: topGenreItems,
+            localTracks: const [],
+            accentColor: accentColor,
+            youtubeService: youtubeService,
+            onPlaySelected: onPlaySelected,
+          ),
+          const SizedBox(height: 32),
+        ],
+
+        // Infinite tail — grows as the user scrolls (see _loadMoreForYou).
+        if (moreForYouItems.isNotEmpty) ...[
+          _SectionLabel(
+            label: 'More For You',
+            icon: Icons.all_inclusive_rounded,
+            accentColor: accentColor,
+          ),
+          const SizedBox(height: 14),
+          _MusicListSection(
+            items: moreForYouItems,
+            localTracks: const [],
             accentColor: accentColor,
             youtubeService: youtubeService,
             onPlaySelected: onPlaySelected,

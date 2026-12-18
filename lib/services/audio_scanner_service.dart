@@ -384,7 +384,13 @@ class AudioScannerService extends ChangeNotifier {
   }
 
   Future<void> _performScan({bool isRescan = false}) async {
-    final hasPerm = await requestPermissions();
+    // Silent background scan: never prompt from here. Every user-facing
+    // caller (splash grant, home rescan, settings, search) requests
+    // permission before calling scan(); prompting again here could pop a
+    // dialog seconds after launch, and a hung permission channel would
+    // wedge _activeScanFuture for the whole session. Check only, bounded.
+    final hasPerm = await checkPermissions()
+        .timeout(const Duration(seconds: 5), onTimeout: () => false);
     if (!hasPerm) {
       _updateProgress(const ScanProgress(isScanning: false, error: 'Permission denied'));
       return;
@@ -411,12 +417,18 @@ class AudioScannerService extends ChangeNotifier {
       // 1. Query Android MediaStore songs via OnAudioQuery
       List<SongModel> songs = [];
       try {
-        songs = await _audioQuery.querySongs(
-          ignoreCase: true,
-          orderType: OrderType.ASC_OR_SMALLER,
-          sortType: null,
-          uriType: UriType.EXTERNAL,
-        );
+        // Bounded: a hung MediaStore channel must not wedge the scan (and
+        // every later scan via _activeScanFuture) for the whole session.
+        // On timeout songs stays empty and the deletion guard below
+        // protects the existing library.
+        songs = await _audioQuery
+            .querySongs(
+              ignoreCase: true,
+              orderType: OrderType.ASC_OR_SMALLER,
+              sortType: null,
+              uriType: UriType.EXTERNAL,
+            )
+            .timeout(const Duration(seconds: 60));
       } catch (e) {
         debugPrint('AudioScannerService: querySongs returned error: $e');
         songs = [];

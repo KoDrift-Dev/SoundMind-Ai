@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/constants/app_typography.dart';
 import '../core/theme/online_theme.dart';
 import '../services/user_preferences_service.dart';
+import '../services/taste_profile_service.dart';
 import '../widgets/genre_selector_grid.dart';
 import 'main_navigation.dart';
 
@@ -46,6 +47,12 @@ class _GenreOnboardingScreenState extends State<GenreOnboardingScreen> {
       await prefs.setString('preferred_genres', jsonEncode(listToSave));
       await prefs.setBool('has_completed_genre_onboarding', true);
       await UserPreferencesService.instance.setGenreOnboardingCompleted(true);
+      // Selected genres seed the taste profile; Skip seeds nothing, so
+      // the feed stays general (trending + latest + mixed) and learns
+      // from actual listening instead.
+      if (!skipped) {
+        await TasteProfileService.instance.seedGenres(listToSave);
+      }
     } catch (e, st) {
       debugPrint('Error persisting onboarding genres: $e\n$st');
     }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
@@ -491,96 +492,130 @@ class YoutubeService {
   }
 
   final Map<String, _CachedStreamUrl> _streamCache = {};
+  final Map<String, Future<String?>> _streamInFlight = {};
 
-  Future<String?> getAudioStreamUrl(String videoId) async {
-    final overallSw = Stopwatch()..start();
+  /// Client fallback chain for stream manifests. A single client
+  /// (androidSdkless) hanging used to burn the whole 15s timeout and
+  /// fail playback; now clients race in parallel waves with a short
+  /// per-attempt timeout and the first usable manifest wins.
+  static List<YoutubeApiClient> get _streamClients => [
+        YoutubeApiClient.androidSdkless,
+        YoutubeApiClient.androidVr,
+        YoutubeApiClient.ios,
+        YoutubeApiClient.tv,
+        YoutubeApiClient.androidMusic,
+        YoutubeApiClient.mweb,
+      ];
 
-    // 0. Return cached stream URL instantly if valid
-    final cached = _streamCache[videoId];
-    if (cached != null && cached.isValid) {
-      overallSw.stop();
-      debugPrint('YoutubeService [PROFILER]: Stream URL served from cache in ${overallSw.elapsedMicroseconds}us for $videoId');
-      return cached.url;
-    }
-
+  Future<StreamManifest?> _manifestWithClient(
+      String videoId, YoutubeApiClient client) async {
     try {
-      final manifestSw = Stopwatch()..start();
-      final manifest = await _yt.videos.streamsClient.getManifest(
-        videoId,
-        ytClients: [YoutubeApiClient.androidSdkless],
-      ).timeout(const Duration(seconds: 15));
-      manifestSw.stop();
-
-      // IMPORTANT: audio-only formats are currently the ones YouTube 403s
-      // (they trigger a PO Token check that androidSdkless no longer avoids
-      // as of mid/late 2026 — yt-dlp itself flagged this client as broken
-      // for this exact case in Jan 2026, see yt-dlp issue #15712).
-      // Muxed (video+audio combined) streams are NOT affected by this
-      // restriction, so we prefer a muxed stream and simply never render
-      // its video track — the player will output audio only.
-      final selectionSw = Stopwatch()..start();
-      String? resolvedUrl;
-      if (manifest.muxed.isNotEmpty) {
-        // Lowest resolution on purpose: sort by video height ascending (e.g. 144p/240p/360p)
-        // to minimize video decoding overhead on mobile chipsets, and then by lowest bitrate.
-        // The video track is never rendered, so this prevents ANR/frame-skipping on device.
-        final muxedList = manifest.muxed.toList()
-          ..sort((a, b) {
-            final resComp = a.videoResolution.height.compareTo(b.videoResolution.height);
-            if (resComp != 0) return resComp;
-            return a.bitrate.compareTo(b.bitrate);
-          });
-        final muxedInfo = muxedList.first;
-        resolvedUrl = muxedInfo.url.toString();
-      } else {
-        // Fallback: no muxed stream available for this video, try audio-only
-        final streamInfo = manifest.audioOnly.withHighestBitrate();
-        resolvedUrl = streamInfo.url.toString();
-      }
-      selectionSw.stop();
-      overallSw.stop();
-
-      if (resolvedUrl.isNotEmpty) {
-        _streamCache[videoId] = _CachedStreamUrl(resolvedUrl, DateTime.now());
-      }
-
-      debugPrint('YoutubeService [PROFILER]: $videoId resolved in ${overallSw.elapsedMilliseconds}ms '
-          '(manifestFetch=${manifestSw.elapsedMilliseconds}ms, selection=${selectionSw.elapsedMicroseconds}us)');
-      return resolvedUrl;
-    } catch (e, stack) {
-      overallSw.stop();
-      FirebaseCrashlytics.instance.recordError(e, stack, fatal: false);
-      debugPrint('YoutubeService [PROFILER]: $videoId failed after ${overallSw.elapsedMilliseconds}ms (${e.runtimeType}): $e');
+      final manifest = await _yt.videos.streamsClient
+          .getManifest(videoId, ytClients: [client])
+          .timeout(const Duration(seconds: 6));
+      if (manifest.muxed.isEmpty && manifest.audioOnly.isEmpty) return null;
+      return manifest;
+    } catch (e) {
+      debugPrint('YoutubeService: manifest client failed for $videoId (${e.runtimeType})');
       return null;
     }
   }
 
+  /// Races clients in waves of 3 (6s each): worst case ~12s total,
+  /// typical case the fastest client answers in 1-3s. Early winner —
+  /// we never wait for slow clients once one succeeds.
+  Future<StreamManifest?> _fetchManifestFast(String videoId) async {
+    final clients = _streamClients;
+    for (var wave = 0; wave < clients.length; wave += 3) {
+      final batch = clients.skip(wave).take(3).toList();
+      final completer = Completer<StreamManifest?>();
+      var remaining = batch.length;
+      for (final client in batch) {
+        _manifestWithClient(videoId, client).then((manifest) {
+          if (completer.isCompleted) return;
+          if (manifest != null) {
+            completer.complete(manifest);
+          } else if (--remaining == 0) {
+            completer.complete(null);
+          }
+        });
+      }
+      final result = await completer.future;
+      if (result != null) return result;
+    }
+    return null;
+  }
+
+  String? _pickStreamUrl(StreamManifest manifest) {
+    // Muxed preferred: audio-only formats hit YouTube's PO-token 403
+    // for some clients; muxed is unaffected and we never render video.
+    // Lowest resolution = least decode overhead on the phone.
+    if (manifest.muxed.isNotEmpty) {
+      final muxedList = manifest.muxed.toList()
+        ..sort((a, b) {
+          final resComp =
+              a.videoResolution.height.compareTo(b.videoResolution.height);
+          if (resComp != 0) return resComp;
+          return a.bitrate.compareTo(b.bitrate);
+        });
+      return muxedList.first.url.toString();
+    }
+    if (manifest.audioOnly.isNotEmpty) {
+      return manifest.audioOnly.withHighestBitrate().url.toString();
+    }
+    return null;
+  }
+
+  Future<String?> getAudioStreamUrl(String videoId) {
+    final cached = _streamCache[videoId];
+    if (cached != null && cached.isValid) {
+      return Future.value(cached.url);
+    }
+    // Dedupe concurrent resolves of the same video (tap + queue refill).
+    return _streamInFlight.putIfAbsent(videoId, () async {
+      final sw = Stopwatch()..start();
+      try {
+        final manifest = await _fetchManifestFast(videoId);
+        final url = manifest == null ? null : _pickStreamUrl(manifest);
+        if (url != null && url.isNotEmpty) {
+          _streamCache[videoId] = _CachedStreamUrl(url, DateTime.now());
+          debugPrint(
+              'YoutubeService: $videoId stream resolved in ${sw.elapsedMilliseconds}ms');
+          return url;
+        }
+        debugPrint(
+            'YoutubeService: $videoId stream failed after ${sw.elapsedMilliseconds}ms (all clients)');
+        return null;
+      } catch (e, stack) {
+        FirebaseCrashlytics.instance.recordError(e, stack, fatal: false);
+        debugPrint('YoutubeService: $videoId stream error (${e.runtimeType}): $e');
+        return null;
+      } finally {
+        _streamInFlight.remove(videoId);
+      }
+    });
+  }
+
   Future<List<MuxedStreamInfo>> getAvailableQualities(String videoId) async {
     try {
-      final manifest = await _yt.videos.streamsClient.getManifest(
-        videoId,
-        ytClients: [YoutubeApiClient.androidSdkless],
-      ).timeout(const Duration(seconds: 15));
-      final muxedList = manifest.muxed.toList()
+      final manifest = await _fetchManifestFast(videoId);
+      if (manifest == null) return [];
+      return manifest.muxed.toList()
         ..sort((a, b) => a.bitrate.compareTo(b.bitrate));
-      return muxedList;
     } catch (e) {
       debugPrint('YoutubeService getAvailableQualities error (${e.runtimeType}): $e');
       return [];
     }
   }
 
-  Future<MuxedStreamInfo?> getFreshStreamForQuality(String videoId, int itag) async {
+  Future<MuxedStreamInfo?> getFreshStreamForQuality(
+      String videoId, int itag) async {
     try {
-      final manifest = await _yt.videos.streamsClient.getManifest(
-        videoId,
-        ytClients: [YoutubeApiClient.androidSdkless],
-      ).timeout(const Duration(seconds: 15));
-      if (manifest.muxed.isEmpty) return null;
+      final manifest = await _fetchManifestFast(videoId);
+      if (manifest == null || manifest.muxed.isEmpty) return null;
       for (final s in manifest.muxed) {
         if (s.tag == itag) return s;
       }
-      // If exact itag not found, fallback to highest bitrate muxed stream
       final sorted = manifest.muxed.toList()
         ..sort((a, b) => b.bitrate.compareTo(a.bitrate));
       return sorted.first;
