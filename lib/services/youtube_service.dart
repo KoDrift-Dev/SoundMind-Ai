@@ -21,26 +21,13 @@ class YoutubeService {
   VideoSearchList? _browseSearchList;
 
   // ---- Search speed layer -------------------------------------------------
-  // Root cause of the 15s timeouts: Innertube (15s) then HTML (15s)
-  // ran sequentially, and the home feed fired many searches at once.
-  // Now: per-attempt 15s, HTML hedges in after 10s and races Innertube
-  // (first non-empty success wins), identical in-flight queries are
-  // coalesced, at most 4 searches hit the network at once (manual
-  // search jumps the queue), and results are cached memory+disk with
-  // stale-while-revalidate so repeat/cold-start feeds render instantly.
-  // Adaptive timeouts: fixed short timeouts (7s) regressed everything
-  // on a slow network; fixed long ones make fast networks wait. We
-  // measure real request latency (EWMA, persisted) and size timeouts
-  // from it: slow network -> generous, fast network -> snappy.
   double _latencyEwmaMs = 4000;
   bool _prefsLoaded = false;
 
   Duration get _attemptTimeout => Duration(
-      milliseconds: (_latencyEwmaMs * 3).clamp(8000, 25000).round());
+      milliseconds: (_latencyEwmaMs * 3).clamp(10000, 25000).round());
   Duration get _hedgeDelay => Duration(
       milliseconds: (_latencyEwmaMs * 1.5).clamp(4000, 12000).round());
-  Duration get _manifestTimeout => Duration(
-      milliseconds: (_latencyEwmaMs * 2.5).clamp(8000, 20000).round());
 
   void _recordLatency(Stopwatch sw) {
     final ms = sw.elapsedMilliseconds.toDouble();
@@ -78,8 +65,6 @@ class YoutubeService {
         final until = DateTime.fromMillisecondsSinceEpoch(cooldownMs);
         if (until.isAfter(DateTime.now())) _botCooldownUntil = until;
       }
-      // Restore persisted stream URLs (valid ~3h) so repeat plays and
-      // app restarts need no manifest request at all.
       final rawCache = prefs.getString('yt_stream_cache_v1');
       if (rawCache != null) {
         final decoded = jsonDecode(rawCache);
@@ -95,6 +80,7 @@ class YoutubeService {
       }
     } catch (_) {}
   }
+
   static const Duration _freshTtl = Duration(minutes: 10);
   static const Duration _staleTtl = Duration(hours: 6);
   static const int _maxConcurrentSearches = 2;
@@ -109,9 +95,6 @@ class YoutubeService {
   int _activeSearches = 0;
   final List<Completer<void>> _searchQueue = [];
 
-  // Stream priority: while a stream URL is resolving (user tapped play),
-  // no NEW search/browse request starts — on a weak network the feed
-  // flood was starving playback and everything timed out together.
   int _streamResolving = 0;
   final List<Completer<void>> _streamGateWaiters = [];
 
@@ -159,7 +142,6 @@ class YoutubeService {
 
   void _releaseSearchSlot() {
     if (_searchQueue.isNotEmpty) {
-      // Hand the slot straight to the next waiter.
       _searchQueue.removeAt(0).complete();
     } else if (_activeSearches > 0) {
       _activeSearches--;
@@ -170,7 +152,6 @@ class YoutubeService {
       {bool priority = false}) async {
     await _waitForStreamGate();
     await _acquireSearchSlot(priority: priority);
-    // A stream resolve may have started while queued: yield to it.
     if (_streamResolving > 0) {
       _releaseSearchSlot();
       await _waitForStreamGate();
@@ -200,7 +181,7 @@ class YoutubeService {
           final items = value['items'];
           if (ts is! int || items is! List) return;
           final results = items
-              .whereType<Map>()
+              .whereType()
               .map((m) => OnlineSearchResult(
                     id: '${m['id'] ?? ''}',
                     title: '${m['title'] ?? ''}',
@@ -218,9 +199,7 @@ class YoutubeService {
                     results, DateTime.fromMillisecondsSinceEpoch(ts)));
           }
         });
-      } catch (_) {
-        // Corrupt cache must never break search.
-      }
+      } catch (_) {}
     }();
   }
 
@@ -261,9 +240,6 @@ class YoutubeService {
     _scheduleDiskCacheSave();
   }
 
-  /// Cache + dedupe + stale-while-revalidate wrapper for feed/browse
-  /// searches. Manual search bypasses the result cache (its pagination
-  /// state must be live) but still gets dedupe/race/queue in the fetch.
   Future<List<OnlineSearchResult>> _cachedSearch(
     String key,
     Future<List<OnlineSearchResult>> Function() fetch,
@@ -275,9 +251,8 @@ class YoutubeService {
       final age = DateTime.now().difference(cached.fetchedAt);
       if (age < _freshTtl) return cached.results;
       if (age < _staleTtl) {
-        // Show stale instantly, refresh quietly in background.
-        unawaited(_dedupedFetch(key, fetch).catchError(
-            (_) => <OnlineSearchResult>[]));
+        unawaited(_dedupedFetch(key, fetch)
+            .catchError((_) => <OnlineSearchResult>[]));
         return cached.results;
       }
     }
@@ -299,8 +274,6 @@ class YoutubeService {
     });
   }
 
-  // The User-Agent that matches the androidSdkless client used to fetch streams.
-  // The playback request MUST use the same UA so YouTube doesn't reject the URL.
   static const String _androidUserAgent =
       'com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip';
 
@@ -309,7 +282,6 @@ class YoutubeService {
     'Origin': 'https://www.youtube.com',
   };
 
-  /// Curated search queries per genre in kBrowseGenres focused exclusively on Pakistani and Indian music.
   static const Map<String, String> genreToQuery = {
     'All': 'Pakistani and Indian top hit music songs',
     'Trending': 'trending Pakistani and Indian hit songs latest',
@@ -338,15 +310,10 @@ class YoutubeService {
     'Folk': 'Pakistani and Indian folk traditional songs',
   };
 
-  /// Returns a curated query for a genre, falling back to '$genre music' if unknown.
   static String queryForGenre(String genre) {
     return genreToQuery[genre] ?? '$genre music';
   }
 
-  /// Keywords identifying religious / devotional content.
-  /// Content matching these keywords is excluded globally from search results and feeds
-  /// UNLESS the genre being searched is explicitly 'Devotional' or the user's query
-  /// explicitly contains one of these keywords.
   static const List<String> negativeContentKeywords = [
     'bhajan',
     'aarti',
@@ -357,7 +324,6 @@ class YoutubeService {
     'chalisa',
   ];
 
-  /// Returns true if the title or text contains negative religious/devotional keywords.
   static bool hasNegativeKeywords(String text) {
     if (text.isEmpty) return false;
     final lower = text.toLowerCase();
@@ -369,13 +335,6 @@ class YoutubeService {
     return false;
   }
 
-  /// Heuristic patterns to identify and exclude strong non-music video titles
-  /// (movie trailers, drama/TV episodes, full films, web series, podcasts, etc.).
-  ///
-  /// NOTE: This is a heuristic improvement, not a perfect filter. Some non-music
-  /// content may still slip through, and occasionally a legitimately-titled music
-  /// piece with overlapping phrasing (e.g. "Part 1") could theoretically be excluded.
-  /// This trade-off is accepted to ensure a cleaner, music-first experience.
   static final List<RegExp> nonMusicTitlePatterns = [
     RegExp(r'\b(?:official\s+)?trailer\b', caseSensitive: false),
     RegExp(r'\bteaser\b', caseSensitive: false),
@@ -383,14 +342,13 @@ class YoutubeService {
     RegExp(r'\bweb\s*series\b', caseSensitive: false),
     RegExp(r'\bpodcast(?:\s+episode)?\b', caseSensitive: false),
     RegExp(r'\bepisode\b', caseSensitive: false),
-    RegExp(r'\b[sS]\d{1,2}\s*[eE]\d{1,2}\b', caseSensitive: false), // e.g. S01E01
-    RegExp(r'\bseason\s+\d+\b', caseSensitive: false),               // e.g. Season 1
-    RegExp(r'\bep(?:isode)?\.?\s*\d+\b', caseSensitive: false),      // e.g. Ep 1, Ep. 02
-    RegExp(r'\b(?:part|pt)\.?\s*\d+\b', caseSensitive: false),       // e.g. Part 1, Pt. 2
+    RegExp(r'\b[sS]\d{1,2}\s*[eE]\d{1,2}\b', caseSensitive: false),
+    RegExp(r'\bseason\s+\d+\b', caseSensitive: false),
+    RegExp(r'\bep(?:isode)?\.?\s*\d+\b', caseSensitive: false),
+    RegExp(r'\b(?:part|pt)\.?\s*\d+\b', caseSensitive: false),
     RegExp(r'\bdrama\s+series\b', caseSensitive: false),
   ];
 
-  /// Returns true if the title contains strong non-music signals.
   static bool isLikelyNonMusicTitle(String title) {
     if (title.isEmpty) return false;
     for (final pattern in nonMusicTitlePatterns) {
@@ -403,10 +361,6 @@ class YoutubeService {
 
   VideoSearchList? _lastSearchList;
   String? _lastSearchQuery;
-
-  /// Innertube continuation state. When the last search went through
-  /// Innertube, pagination continues there; otherwise the library's
-  /// VideoSearchList is used.
   String? _lastSearchInnertubeToken;
   bool _lastSearchUsedInnertube = false;
 
@@ -416,13 +370,11 @@ class YoutubeService {
     String? targetGenre,
     bool isManualSearch = false,
   }) {
-    // When user manually searches in Search: NO filter applied! All data is displayed without restriction.
     if (isManualSearch) {
       final List<OnlineSearchResult> results = [];
       for (final v in videos) {
         if (v.duration == null) continue;
         final sec = v.duration!.inSeconds;
-        // Basic sanity check: skip sub-15s clips or multi-hour livestreams (>3 hours)
         if (sec < 15 || sec > 10800) continue;
 
         results.add(
@@ -448,13 +400,8 @@ class YoutubeService {
     for (final v in videos) {
       if (v.duration == null) continue;
       final sec = v.duration!.inSeconds;
-      // Filter out non-song content: < 60s (Shorts clips) and > 20 mins (1200s, long videos/podcasts)
       if (sec < 60 || sec > 1200) continue;
-
-      // Filter out non-music content (trailers, drama episodes, full films, etc.)
       if (isLikelyNonMusicTitle(v.title)) continue;
-
-      // Filter out devotional/religious content unless explicitly requested/in Devotional genre
       if (!allowDevotional && hasNegativeKeywords(v.title)) continue;
 
       results.add(
@@ -465,17 +412,13 @@ class YoutubeService {
           thumbnailUrl: v.thumbnails.highResUrl,
           duration: formatDuration(v.duration),
           source: 'YouTube',
-          previewUrl: null, // Resolved immediately before playback
+          previewUrl: null,
         ),
       );
     }
     return results;
   }
 
-  /// One hedged first-page fetch: Innertube starts immediately, HTML
-  /// joins after [_hedgeDelay] if Innertube is still pending; first
-  /// non-empty success wins, each attempt capped at [_attemptTimeout].
-  /// Generous timeouts: this user's network needs them (7s cut regressed everything).
   Future<_SearchOutcome> _fetchFirstPage(
     String query, {
     String? targetGenre,
@@ -503,8 +446,6 @@ class YoutubeService {
           lastStack = stack;
         }
         settled++;
-        // HTML always joins via the hedge timer unless we already won,
-        // so both attempts must settle before giving up.
         if (settled >= 2) {
           if (emptyOutcome != null) {
             completer.complete(emptyOutcome);
@@ -587,14 +528,11 @@ class YoutubeService {
       _lastSearchQuery = query;
       return outcome.results;
     } catch (e) {
-      // Timeouts/network failures are expected noise, not crashes:
-      // log locally only, never to Crashlytics.
       debugPrint('YoutubeService search error (${e.runtimeType}): $e');
       rethrow;
     }
   }
 
-  /// Loads more search results for manual search ("unlimited data").
   Future<List<OnlineSearchResult>> loadMoreSearchVideos() async {
     try {
       if (_lastSearchUsedInnertube) {
@@ -627,26 +565,12 @@ class YoutubeService {
     }
   }
 
-  /// Searches YouTube and returns the requested result [page] for [query].
-  ///
-  /// Page 1 is the first ~20 results. Pages 2+ follow Innertube
-  /// continuation tokens (or the library's nextPage in the HTML fallback),
-  /// so the SAME query returns genuinely different videos on each page.
-  /// This is what makes the home feed show new songs on every refresh
-  /// instead of re-shuffling the same top results.
-  ///
-  /// Never touches the manual-search pagination state
-  /// ([_lastSearchInnertubeToken]/[_lastSearchList]), so the Search
-  /// screen's own "load more" keeps working. Safe to call in parallel
-  /// for different queries.
   Future<List<OnlineSearchResult>> searchVideosPage(
     String query, {
     int page = 1,
     String? targetGenre,
   }) {
     if (page <= 1) return searchVideos(query, targetGenre: targetGenre);
-    // Cached (memory+disk, stale-while-revalidate) + deduped, so feed
-    // refreshes and duplicate section queries don't re-hit YouTube.
     return _cachedSearch(
       _cacheKey(query, targetGenre, page),
       () => _fetchPage(query, page: page, targetGenre: targetGenre),
@@ -659,8 +583,6 @@ class YoutubeService {
     String? targetGenre,
   }) async {
     final tokenKey = _cacheKey(query, targetGenre, 0);
-    // Fast path: continuation token for this page already known from a
-    // previous walk — one request instead of re-walking every page.
     final knownToken = _pageTokens[tokenKey]?[page];
     if (knownToken != null && knownToken.isNotEmpty) {
       try {
@@ -680,13 +602,11 @@ class YoutubeService {
       }
     }
 
-    // Walk Innertube continuations, remembering every page token.
     try {
       final outcome = await _fetchFirstPage(query, targetGenre: targetGenre);
       var token = outcome.innertubeToken;
       if (token != null) (_pageTokens[tokenKey] ??= {})[2] = token;
       if (!outcome.usedInnertube) {
-        // HTML won the race: paginate its list instead.
         var list = outcome.htmlList;
         var mapped = outcome.results;
         var step = 1;
@@ -715,16 +635,13 @@ class YoutubeService {
         }
         if (mapped.isNotEmpty) return mapped;
       }
-      // Continuation came back empty: page 1 beats an empty section.
       return await searchVideos(query, targetGenre: targetGenre);
     } catch (e) {
-      // Timeout/network noise: local log only, no Crashlytics.
       debugPrint('YoutubeService paged search error (${e.runtimeType}): $e');
       return [];
     }
   }
 
-  /// Fetches related or similar auto-next tracks for a given online song.
   Future<List<OnlineSearchResult>> getRelatedOrAutoNextTracks(
     String videoId,
     String title,
@@ -733,7 +650,6 @@ class YoutubeService {
     final List<OnlineSearchResult> results = [];
     final Set<String> seenIds = {videoId};
 
-    // 1. First attempt: Direct YouTube related videos
     if (videoId.isNotEmpty) {
       try {
         final video = await _yt.videos.get(videoId).timeout(const Duration(seconds: 15));
@@ -753,7 +669,6 @@ class YoutubeService {
       }
     }
 
-    // 2. Second attempt / Fallback: Targeted query based on artist and title
     if (results.length < 5) {
       try {
         final cleanArtist = artist.replaceAll(RegExp(r'[^\w\s]'), ' ').trim();
@@ -799,9 +714,6 @@ class YoutubeService {
     String query, {
     String? targetGenre,
   }) async {
-    // Browse results are cacheable like feed searches; the pagination
-    // state is refreshed whenever a real fetch happens. On a cache hit
-    // loadMoreBrowse simply continues from the last fetched token.
     var fetched = false;
     final results = await _cachedSearch(
       'browse|${_cacheKey(query, targetGenre, 1)}',
@@ -852,34 +764,20 @@ class YoutubeService {
   final Map<String, _CachedStreamUrl> _streamCache = {};
   final Map<String, Future<String?>> _streamInFlight = {};
 
-  /// Stream clients: deliberately SHORT. Hammering 7 clients x 2 passes
-  /// x alternate uploads (28s of burst requests) is exactly the pattern
-  /// that trips YouTube's IP bot-check ("Sign in to confirm you're not
-  /// a bot" -> VideoUnplayable/Unavailable on public videos). Long-term
-  /// proper behaviour: ONE primary attempt (learned best, else
-  /// androidSdkless — no PO token needed), and only if that is
-  /// bot-checked, ONE alternate (androidVr / tv — also
-  /// PO-token-free) with the watch-page session. Then stop.
   static List<YoutubeApiClient> get _streamClients => [
-        YoutubeApiClient.androidSdkless,
+        YoutubeApiClient.ios,
         YoutubeApiClient.androidVr,
-        YoutubeApiClient.tv,
+        YoutubeApiClient.androidSdkless,
       ];
 
   YoutubeApiClient? _lastWinningClient;
 
-  // ---- Bot-check pacing + cooldown -------------------------------------
-  // Minimum gap between manifest requests so resolves never burst, and
-  // a cooldown after a confirmed bot-check: firing more requests while
-  // flagged only extends the flag. During cooldown we fail fast with an
-  // honest message instead of burning 25s per tap.
   static const Duration _minManifestGap = Duration(milliseconds: 2500);
   static const Duration _botCooldown = Duration(seconds: 90);
   DateTime? _lastManifestAt;
   DateTime? _botCooldownUntil;
   Future<void> _paceChain = Future.value();
 
-  /// Human-readable reason for the last stream failure (for UI).
   String? lastStreamFailureMessage;
 
   bool get inBotCooldown => _inBotCooldown;
@@ -907,55 +805,52 @@ class YoutubeService {
     final t = e.toString().toLowerCase();
     return t.contains('not a bot') ||
         t.contains('sign in to confirm') ||
+        t.contains('403') ||
         e is VideoUnplayableException ||
         e is VideoUnavailableException;
   }
 
-  /// Returns (manifest, wasBotCheck).
-  Future<(StreamManifest?, bool)> _manifestWithClient(
-      String videoId, YoutubeApiClient client,
-      {Duration timeout = const Duration(seconds: 10),
+  Future<(StreamManifest?, bool)> _manifestWithClients(
+      String videoId, List<YoutubeApiClient> clients,
+      {Duration timeout = const Duration(seconds: 20),
       bool requireWatchPage = false}) async {
     await _paceManifestRequest();
     try {
       final manifest = await _yt.videos.streamsClient
           .getManifest(videoId,
-              ytClients: [client], requireWatchPage: requireWatchPage)
+              ytClients: clients, requireWatchPage: requireWatchPage)
           .timeout(timeout);
-      if (manifest.muxed.isEmpty && manifest.audioOnly.isEmpty) {
+      if (manifest.audioOnly.isEmpty && manifest.muxed.isEmpty) {
         return (null, false);
       }
       return (manifest, false);
     } catch (e) {
       final reason = e.toString().replaceAll('\n', ' ');
       debugPrint(
-          'YoutubeService: manifest client failed for $videoId wp=$requireWatchPage (${e.runtimeType}): ${reason.length > 160 ? reason.substring(0, 160) : reason}');
+          'YoutubeService: manifest clients=${clients.map((c) => c.toString()).join(',')} failed for $videoId wp=$requireWatchPage (${e.runtimeType}): ${reason.length > 160 ? reason.substring(0, 160) : reason}');
       return (null, _looksLikeBotCheck(e));
     }
   }
 
-  /// At most TWO manifest requests per resolve, paced. Primary first;
-  /// alternate only when the primary was bot-checked (a network timeout
-  /// on a slow connection is not fixed by switching clients, and extra
-  /// requests only deepen the flag).
   Future<StreamManifest?> _fetchManifestFast(String videoId) async {
     await _ensureNetProfileLoaded();
     if (_inBotCooldown) {
-      final secs =
-          _botCooldownUntil!.difference(DateTime.now()).inSeconds;
+      final secs = _botCooldownUntil!.difference(DateTime.now()).inSeconds;
       lastStreamFailureMessage =
-          'YouTube is rate-limiting this connection. Please wait about ${secs}s and try again, or switch network (mobile data).';
-      debugPrint('YoutubeService: bot-check cooldown, ${secs}s left');
+          'YouTube is rate-limiting this connection. Please wait about ${secs}s and try again, or switch network.';
       return null;
     }
-    final primary = _lastWinningClient ?? YoutubeApiClient.androidSdkless;
-    final alternate = primary == YoutubeApiClient.androidVr
-        ? YoutubeApiClient.tv
-        : YoutubeApiClient.androidVr;
-    final sw = Stopwatch()..start();
 
-    final (first, firstBot) = await _manifestWithClient(videoId, primary,
-        timeout: _manifestTimeout, requireWatchPage: false);
+    final sw = Stopwatch()..start();
+    final primary = _lastWinningClient ?? YoutubeApiClient.ios;
+
+    // Pass 1: Fast single client without watch page (20s timeout)
+    final (first, firstBot) = await _manifestWithClients(
+      videoId,
+      [primary],
+      timeout: const Duration(seconds: 20),
+      requireWatchPage: false,
+    );
     if (first != null) {
       _lastWinningClient = primary;
       lastStreamFailureMessage = null;
@@ -963,29 +858,26 @@ class YoutubeService {
       unawaited(_persistNetProfile());
       return first;
     }
-    if (!firstBot) {
-      lastStreamFailureMessage =
-          'Could not reach YouTube in time. Check your connection and try again.';
-      return null;
-    }
-    // Bot-checked: one paced alternate with the watch-page session
-    // (cookies + visitor id), which often passes on a residential IP.
-    final (second, secondBot) = await _manifestWithClient(videoId, alternate,
-        timeout: _manifestTimeout, requireWatchPage: true);
+
+    // Pass 2: Try remaining clients WITH watch page — even if Pass 1 timed out.
+    final fallbackClients = _streamClients.where((c) => c != primary).toList();
+    final (second, secondBot) = await _manifestWithClients(
+      videoId,
+      fallbackClients,
+      timeout: const Duration(seconds: 25),
+      requireWatchPage: true,
+    );
     if (second != null) {
-      _lastWinningClient = alternate;
       lastStreamFailureMessage = null;
       _recordLatency(sw);
-      unawaited(_persistNetProfile());
       return second;
     }
-    if (secondBot) {
+
+    if (firstBot && secondBot) {
       _botCooldownUntil = DateTime.now().add(_botCooldown);
       unawaited(_persistBotCooldown());
       lastStreamFailureMessage =
-          'YouTube is rate-limiting this connection right now. Wait a minute and try again, or switch to mobile data.';
-      debugPrint(
-          'YoutubeService: bot-check confirmed, cooling down ${_botCooldown.inSeconds}s');
+          'YouTube is rate-limiting this connection right now. Wait a minute and try again.';
     } else {
       lastStreamFailureMessage =
           'Could not load this stream. Check your connection and try again.';
@@ -1005,9 +897,18 @@ class YoutubeService {
   }
 
   String? _pickStreamUrl(StreamManifest manifest) {
-    // Muxed preferred: audio-only formats hit YouTube's PO-token 403
-    // for some clients; muxed is unaffected and we never render video.
-    // Lowest resolution = least decode overhead on the phone.
+    // Prefer audio-only streams first to avoid fetching large video streams.
+    if (manifest.audioOnly.isNotEmpty) {
+      final mp4Audio = manifest.audioOnly
+          .where((s) => s.container.name.toLowerCase() == 'mp4')
+          .toList()
+        ..sort((a, b) => b.bitrate.compareTo(a.bitrate));
+      if (mp4Audio.isNotEmpty) {
+        return mp4Audio.first.url.toString();
+      }
+      return manifest.audioOnly.withHighestBitrate().url.toString();
+    }
+    // Fallback to lowest-resolution muxed stream only if audioOnly is unavailable.
     if (manifest.muxed.isNotEmpty) {
       final muxedList = manifest.muxed.toList()
         ..sort((a, b) {
@@ -1018,9 +919,6 @@ class YoutubeService {
         });
       return muxedList.first.url.toString();
     }
-    if (manifest.audioOnly.isNotEmpty) {
-      return manifest.audioOnly.withHighestBitrate().url.toString();
-    }
     return null;
   }
 
@@ -1029,7 +927,6 @@ class YoutubeService {
     if (cached != null && cached.isValid) {
       return Future.value(cached.url);
     }
-    // Dedupe concurrent resolves of the same video (tap + queue refill).
     return _streamInFlight.putIfAbsent(videoId, () async {
       await _ensureNetProfileLoaded();
       _streamResolveStarted();
@@ -1137,6 +1034,7 @@ class _CachedStreamUrl {
   /// YouTube stream URLs are valid for ~6 hours; cached entries are fresh for 3 hours.
   bool get isValid => DateTime.now().difference(timestamp).inHours < 3;
 }
+
 class _CachedSearch {
   final List<OnlineSearchResult> results;
   final DateTime fetchedAt;
@@ -1155,7 +1053,6 @@ class _SearchOutcome {
     required this.usedInnertube,
   });
 }
-
 
 Object? _decodeJson(String raw) => jsonDecode(raw);
 String _encodeJson(Map<String, dynamic> value) => jsonEncode(value);
