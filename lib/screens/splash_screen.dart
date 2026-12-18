@@ -81,7 +81,7 @@ class _SplashScreenState extends State<SplashScreen>
         });
       } else {
         // Permission already granted: launch background scan and proceed
-        unawaited(AudioScannerService.instance.scan());
+        unawaited(Future<void>.delayed(const Duration(seconds: 3), () => AudioScannerService.instance.scan()));
         await Future.delayed(const Duration(milliseconds: 2200));
         if (!mounted) return;
         _navigateToNextScreen();
@@ -100,7 +100,7 @@ class _SplashScreenState extends State<SplashScreen>
       final granted = await AudioScannerService.instance.requestPermissions();
       if (granted) {
         // Kick off background scan immediately so files are fetched while user transitions
-        unawaited(AudioScannerService.instance.scan());
+        unawaited(Future<void>.delayed(const Duration(seconds: 3), () => AudioScannerService.instance.scan()));
       }
     } catch (e) {
       debugPrint('SplashScreen: Error requesting permissions: $e');

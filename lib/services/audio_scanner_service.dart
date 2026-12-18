@@ -159,6 +159,63 @@ Future<List<Map<String, dynamic>>> _classifyBatchIsolateWorker(List<Map<String, 
   return results;
 }
 
+
+/// Top-level isolate worker: recursive storage crawl.
+/// MUST run off the main isolate — listSync over Download/Music on a
+/// low-end phone blocks the UI thread for seconds and triggers ANR.
+List<String> _crawlStorageIsolate(Map<String, dynamic> args) {
+  final roots = (args['roots'] as List).cast<String>();
+  final known = (args['knownPaths'] as List).cast<String>().toSet();
+  const audioExtensions = {
+    '.mp3', '.m4a', '.aac', '.flac', '.wav', '.ogg', '.opus', '.wma'
+  };
+  const scanFolders = [
+    'Music', 'Download', 'Downloads', 'Audio', 'Podcasts',
+    'Audiobooks', 'Recordings', 'Ringtones', 'Notifications',
+  ];
+  final result = <String>[];
+
+  void crawl(Directory dir, int depth) {
+    if (depth > 4 || result.length >= 20000) return;
+    List<FileSystemEntity> entries;
+    try {
+      entries = dir.listSync(followLinks: false);
+    } catch (_) {
+      return;
+    }
+    for (final entry in entries) {
+      if (result.length >= 20000) return;
+      try {
+        if (entry is File) {
+          final ext = p.extension(entry.path).toLowerCase();
+          if (audioExtensions.contains(ext)) {
+            final norm = entry.path.replaceAll('\\', '/');
+            if (!known.contains(norm)) {
+              result.add(entry.path);
+              known.add(norm);
+            }
+          }
+        } else if (entry is Directory) {
+          final name = p.basename(entry.path);
+          if (!name.startsWith('.') && name != 'Android') {
+            crawl(entry, depth + 1);
+          }
+        }
+      } catch (_) {}
+    }
+  }
+
+  for (final root in roots) {
+    for (final folder in scanFolders) {
+      final dir = Directory(p.join(root, folder));
+      try {
+        if (dir.existsSync()) crawl(dir, 0);
+      } catch (_) {}
+    }
+  }
+  return result;
+}
+
 /// Smart incremental scanner that discovers, classifies, and persists local audio files.
 /// Features:
 /// - Full multi-storage coverage (Internal storage, SD cards, and Download directories).
@@ -252,10 +309,6 @@ class AudioScannerService extends ChangeNotifier {
     final extraFiles = <File>[];
     if (!Platform.isAndroid) return extraFiles;
 
-    const audioExtensions = {
-      '.mp3', '.m4a', '.aac', '.flac', '.wav', '.ogg', '.opus', '.wma'
-    };
-
     final volumeRoots = <String>{};
 
     // 1. Primary internal storage root
@@ -294,72 +347,25 @@ class AudioScannerService extends ChangeNotifier {
       }
     } catch (_) {}
 
-    // Target subdirectories that typically hold music and downloaded songs
-    const scanFolders = [
-      'Music',
-      'Download',
-      'Downloads',
-      'Audio',
-      'Podcasts',
-      'Audiobooks',
-      'Recordings',
-      'Ringtones',
-      'Notifications',
-    ];
-
-    for (final root in volumeRoots) {
-      for (final folder in scanFolders) {
-        try {
-          final dir = Directory(p.join(root, folder));
-          if (await dir.exists()) {
-            _crawlDirectory(dir, audioExtensions, knownPaths, extraFiles, maxDepth: 4);
-          }
-        } catch (_) {}
+    // Recursive crawl runs in a background isolate: listSync on the main
+    // isolate was blocking the UI thread and causing ANR dialogs.
+    try {
+      final paths = await compute<Map<String, dynamic>, List<String>>(
+        _crawlStorageIsolate,
+        {
+          'roots': volumeRoots.toList(),
+          'knownPaths': knownPaths.toList(),
+        },
+      );
+      for (final path in paths) {
+        extraFiles.add(File(path));
+        knownPaths.add(path.replaceAll('\\', '/'));
       }
+    } catch (e) {
+      debugPrint('AudioScannerService: storage crawl isolate failed: $e');
     }
 
     return extraFiles;
-  }
-
-  void _crawlDirectory(
-    Directory dir,
-    Set<String> extensions,
-    Set<String> knownPaths,
-    List<File> result, {
-    required int maxDepth,
-    int currentDepth = 0,
-  }) {
-    if (currentDepth > maxDepth) return;
-
-    try {
-      final entries = dir.listSync(followLinks: false);
-      for (final entry in entries) {
-        try {
-          if (entry is File) {
-            final ext = p.extension(entry.path).toLowerCase();
-            if (extensions.contains(ext)) {
-              final normPath = entry.path.replaceAll('\\', '/');
-              if (!knownPaths.contains(normPath)) {
-                result.add(entry);
-                knownPaths.add(normPath);
-              }
-            }
-          } else if (entry is Directory) {
-            final name = p.basename(entry.path);
-            if (!name.startsWith('.') && name != 'Android') {
-              _crawlDirectory(
-                entry,
-                extensions,
-                knownPaths,
-                result,
-                maxDepth: maxDepth,
-                currentDepth: currentDepth + 1,
-              );
-            }
-          }
-        } catch (_) {}
-      }
-    } catch (_) {}
   }
 
   Future<void>? _activeScanFuture;
@@ -435,6 +441,12 @@ class AudioScannerService extends ChangeNotifier {
       }
 
       final totalDiscovered = songs.length + additionalFiles.length;
+      _updateProgress(ScanProgress(
+        totalCount: totalDiscovered,
+        scannedCount: 0,
+        isScanning: true,
+      ));
+      await Future<void>.delayed(Duration.zero);
       final existingTrackMap = await _repository.getExistingTrackMap();
       final excludedFolders = await _repository.getExcludedFolders();
 
@@ -536,7 +548,22 @@ class AudioScannerService extends ChangeNotifier {
       }
 
       // ─── Process MediaStore songs ───
+      int sinceYield = 0;
       for (final song in songs) {
+        // Yield regularly: the incremental (unchanged-file) path has no
+        // awaits, so a large library would otherwise block the UI thread
+        // for the whole loop and trigger ANR.
+        if (++sinceYield >= 200) {
+          sinceYield = 0;
+          _updateProgress(ScanProgress(
+            totalCount: totalDiscovered,
+            scannedCount: scannedCount,
+            classifiedMusicCount: musicCount,
+            classifiedOtherCount: otherCount,
+            isScanning: true,
+          ));
+          await Future<void>.delayed(Duration.zero);
+        }
         try {
           final filePath = song.data.replaceAll('\\', '/');
 
@@ -616,7 +643,26 @@ class AudioScannerService extends ChangeNotifier {
       }
 
       // ─── Process additional physical files (SD card, Download folder) ───
+      // Pre-stat in parallel chunks; one awaited stat() per file made the
+      // scan crawl on slow storage.
+      final statByPath = <String, FileStat>{};
+      for (int i = 0; i < additionalFiles.length; i += 64) {
+        final chunk = additionalFiles.skip(i).take(64).toList();
+        final stats = await Future.wait(
+          chunk.map((f) => f.stat().then<FileStat?>((v) => v).catchError((_) => null)),
+        );
+        for (int j = 0; j < chunk.length; j++) {
+          final st = stats[j];
+          if (st != null) statByPath[chunk[j].path] = st;
+        }
+        await Future<void>.delayed(Duration.zero);
+      }
+      sinceYield = 0;
       for (final file in additionalFiles) {
+        if (++sinceYield >= 200) {
+          sinceYield = 0;
+          await Future<void>.delayed(Duration.zero);
+        }
         try {
           final filePath = file.path.replaceAll('\\', '/');
 
@@ -626,7 +672,7 @@ class AudioScannerService extends ChangeNotifier {
             continue;
           }
 
-          final stat = await file.stat();
+          final stat = statByPath[file.path] ?? await file.stat();
           final fileSize = stat.size;
           final dateModified = stat.modified.millisecondsSinceEpoch;
           final fileName = p.basename(filePath);
@@ -681,8 +727,16 @@ class AudioScannerService extends ChangeNotifier {
       await flushDirectBatch();
       await flushIsolateBatch();
 
-      // Clean up deleted files from database
-      final deletedPaths = existingTrackMap.keys.where((p) => !activePathsOnDevice.contains(p)).toList();
+      // Clean up deleted files from database.
+      // SAFETY: if MediaStore returned nothing (permission hiccup / empty
+      // query), never wipe the existing library — that made scans look
+      // like they deleted everything.
+      final deletedPaths = (songs.isEmpty || totalDiscovered == 0)
+          ? <String>[]
+          : existingTrackMap.keys.where((p) => !activePathsOnDevice.contains(p)).toList();
+      if (songs.isEmpty && existingTrackMap.isNotEmpty) {
+        debugPrint('AudioScannerService: MediaStore returned 0 songs; skipping deletion cleanup to protect library.');
+      }
       if (deletedPaths.isNotEmpty) {
         await _repository.batchDeleteByPaths(deletedPaths);
         await Future<void>.delayed(const Duration(milliseconds: 10));
