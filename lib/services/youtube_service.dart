@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 import '../online/models/online_search_result.dart';
 import '../utils/duration_formatter.dart';
@@ -16,6 +18,178 @@ class YoutubeService {
   final InnertubeSearchClient _innertube = InnertubeSearchClient();
 
   VideoSearchList? _browseSearchList;
+
+  // ---- Search speed layer -------------------------------------------------
+  // Root cause of the 15s timeouts: Innertube (15s) then HTML (15s)
+  // ran sequentially, and the home feed fired many searches at once.
+  // Now: per-attempt 7s, HTML hedges in after 3s and races Innertube
+  // (first non-empty success wins), identical in-flight queries are
+  // coalesced, at most 4 searches hit the network at once (manual
+  // search jumps the queue), and results are cached memory+disk with
+  // stale-while-revalidate so repeat/cold-start feeds render instantly.
+  static const Duration _attemptTimeout = Duration(seconds: 7);
+  static const Duration _hedgeDelay = Duration(seconds: 3);
+  static const Duration _freshTtl = Duration(minutes: 10);
+  static const Duration _staleTtl = Duration(hours: 6);
+  static const int _maxConcurrentSearches = 4;
+  static const String _diskCacheKey = 'yt_search_cache_v1';
+
+  final Map<String, _CachedSearch> _searchCache = {};
+  final Map<String, Future<List<OnlineSearchResult>>> _searchInFlight = {};
+  final Map<String, Map<int, String>> _pageTokens = {};
+  Future<void>? _diskCacheLoad;
+  Timer? _diskCacheSaveTimer;
+
+  int _activeSearches = 0;
+  final List<Completer<void>> _searchQueue = [];
+
+  Future<void> _acquireSearchSlot({bool priority = false}) {
+    if (_activeSearches < _maxConcurrentSearches) {
+      _activeSearches++;
+      return Future.value();
+    }
+    final completer = Completer<void>();
+    if (priority) {
+      _searchQueue.insert(0, completer);
+    } else {
+      _searchQueue.add(completer);
+    }
+    return completer.future;
+  }
+
+  void _releaseSearchSlot() {
+    if (_searchQueue.isNotEmpty) {
+      // Hand the slot straight to the next waiter.
+      _searchQueue.removeAt(0).complete();
+    } else if (_activeSearches > 0) {
+      _activeSearches--;
+    }
+  }
+
+  Future<T> _withSearchSlot<T>(Future<T> Function() run,
+      {bool priority = false}) async {
+    await _acquireSearchSlot(priority: priority);
+    try {
+      return await run();
+    } finally {
+      _releaseSearchSlot();
+    }
+  }
+
+  String _cacheKey(String query, String? genre, int page) =>
+      'p$page|${(genre ?? '').trim().toLowerCase()}|${query.trim().toLowerCase()}';
+
+  Future<void> _ensureDiskCacheLoaded() {
+    return _diskCacheLoad ??= () async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final raw = prefs.getString(_diskCacheKey);
+        if (raw == null || raw.isEmpty) return;
+        final decoded = jsonDecode(raw);
+        if (decoded is! Map) return;
+        decoded.forEach((key, value) {
+          if (key is! String || value is! Map) return;
+          final ts = value['ts'];
+          final items = value['items'];
+          if (ts is! int || items is! List) return;
+          final results = items
+              .whereType<Map>()
+              .map((m) => OnlineSearchResult(
+                    id: '${m['id'] ?? ''}',
+                    title: '${m['title'] ?? ''}',
+                    artist: '${m['artist'] ?? ''}',
+                    thumbnailUrl: m['thumb'] as String?,
+                    duration: m['dur'] as String?,
+                    source: 'YouTube',
+                  ))
+              .where((r) => r.id.isNotEmpty)
+              .toList();
+          if (results.isNotEmpty) {
+            _searchCache.putIfAbsent(
+                key,
+                () => _CachedSearch(
+                    results, DateTime.fromMillisecondsSinceEpoch(ts)));
+          }
+        });
+      } catch (_) {
+        // Corrupt cache must never break search.
+      }
+    }();
+  }
+
+  void _scheduleDiskCacheSave() {
+    _diskCacheSaveTimer?.cancel();
+    _diskCacheSaveTimer = Timer(const Duration(seconds: 2), () async {
+      try {
+        final entries = _searchCache.entries
+            .where((e) =>
+                DateTime.now().difference(e.value.fetchedAt) < _staleTtl)
+            .toList()
+          ..sort((a, b) => b.value.fetchedAt.compareTo(a.value.fetchedAt));
+        final out = <String, dynamic>{};
+        for (final e in entries.take(60)) {
+          out[e.key] = {
+            'ts': e.value.fetchedAt.millisecondsSinceEpoch,
+            'items': e.value.results
+                .take(30)
+                .map((r) => {
+                      'id': r.id,
+                      'title': r.title,
+                      'artist': r.artist,
+                      'thumb': r.thumbnailUrl,
+                      'dur': r.duration,
+                    })
+                .toList(),
+          };
+        }
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_diskCacheKey, jsonEncode(out));
+      } catch (_) {}
+    });
+  }
+
+  void _storeCache(String key, List<OnlineSearchResult> results) {
+    if (results.isEmpty) return;
+    _searchCache[key] = _CachedSearch(results, DateTime.now());
+    _scheduleDiskCacheSave();
+  }
+
+  /// Cache + dedupe + stale-while-revalidate wrapper for feed/browse
+  /// searches. Manual search bypasses the result cache (its pagination
+  /// state must be live) but still gets dedupe/race/queue in the fetch.
+  Future<List<OnlineSearchResult>> _cachedSearch(
+    String key,
+    Future<List<OnlineSearchResult>> Function() fetch,
+  ) async {
+    await _ensureDiskCacheLoaded();
+    final cached = _searchCache[key];
+    if (cached != null) {
+      final age = DateTime.now().difference(cached.fetchedAt);
+      if (age < _freshTtl) return cached.results;
+      if (age < _staleTtl) {
+        // Show stale instantly, refresh quietly in background.
+        unawaited(_dedupedFetch(key, fetch).catchError(
+            (_) => <OnlineSearchResult>[]));
+        return cached.results;
+      }
+    }
+    return _dedupedFetch(key, fetch);
+  }
+
+  Future<List<OnlineSearchResult>> _dedupedFetch(
+    String key,
+    Future<List<OnlineSearchResult>> Function() fetch,
+  ) {
+    return _searchInFlight.putIfAbsent(key, () async {
+      try {
+        final results = await fetch();
+        _storeCache(key, results);
+        return results;
+      } finally {
+        _searchInFlight.remove(key);
+      }
+    });
+  }
 
   // The User-Agent that matches the androidSdkless client used to fetch streams.
   // The playback request MUST use the same UA so YouTube doesn't reject the URL.
@@ -190,57 +364,119 @@ class YoutubeService {
     return results;
   }
 
+  /// One hedged first-page fetch: Innertube starts immediately, HTML
+  /// joins after [_hedgeDelay] if Innertube is still pending; first
+  /// non-empty success wins, each attempt capped at [_attemptTimeout].
+  /// Worst case ~10s instead of 15s + 15s sequential.
+  Future<_SearchOutcome> _fetchFirstPage(
+    String query, {
+    String? targetGenre,
+    bool isManualSearch = false,
+  }) {
+    return _withSearchSlot(priority: isManualSearch, () {
+      final completer = Completer<_SearchOutcome>();
+      var settled = 0;
+      var htmlStarted = false;
+      Object? lastError;
+      StackTrace? lastStack;
+      _SearchOutcome? emptyOutcome;
+
+      void settle(_SearchOutcome? outcome, Object? error, StackTrace? stack) {
+        if (completer.isCompleted) return;
+        if (outcome != null && outcome.results.isNotEmpty) {
+          completer.complete(outcome);
+          return;
+        }
+        if (outcome != null) emptyOutcome ??= outcome;
+        if (error != null) {
+          lastError = error;
+          lastStack = stack;
+        }
+        settled++;
+        // HTML always joins via the hedge timer unless we already won,
+        // so both attempts must settle before giving up.
+        if (settled >= 2) {
+          if (emptyOutcome != null) {
+            completer.complete(emptyOutcome);
+          } else {
+            completer.completeError(
+                lastError ?? StateError('Search failed'), lastStack);
+          }
+        }
+      }
+
+      Future<void> runInnertube() async {
+        try {
+          final page = await _innertube.search(query).timeout(_attemptTimeout);
+          settle(
+              _SearchOutcome(
+                _mapVideos(page.videos,
+                    query: query,
+                    targetGenre: targetGenre,
+                    isManualSearch: isManualSearch),
+                innertubeToken: page.continuationToken,
+                usedInnertube: true,
+              ),
+              null,
+              null);
+        } catch (e, st) {
+          debugPrint('YoutubeService: Innertube search failed (${e.runtimeType})');
+          settle(null, e, st);
+        }
+      }
+
+      Future<void> runHtml() async {
+        if (htmlStarted || completer.isCompleted) return;
+        htmlStarted = true;
+        try {
+          final videos =
+              await _yt.search.search(query).timeout(_attemptTimeout);
+          settle(
+              _SearchOutcome(
+                _mapVideos(videos,
+                    query: query,
+                    targetGenre: targetGenre,
+                    isManualSearch: isManualSearch),
+                htmlList: videos,
+                usedInnertube: false,
+              ),
+              null,
+              null);
+        } catch (e, st) {
+          debugPrint('YoutubeService: HTML search failed (${e.runtimeType})');
+          settle(null, e, st);
+        }
+      }
+
+      unawaited(runInnertube());
+      Timer(_hedgeDelay, () => unawaited(runHtml()));
+      return completer.future;
+    });
+  }
+
   Future<List<OnlineSearchResult>> searchVideos(
     String query, {
     String? targetGenre,
     bool isManualSearch = false,
   }) async {
-    // 1. Primary: Innertube JSON search — immune to YouTube's HTML page
-    //    changes (the reason search broke after YouTube's update).
-    try {
-      final page = await _innertube
-          .search(query)
-          .timeout(const Duration(seconds: 15));
-      if (isManualSearch) {
-        _lastSearchInnertubeToken = page.continuationToken;
-        _lastSearchUsedInnertube = true;
-        _lastSearchList = null;
-        _lastSearchQuery = query;
-      }
-      return _mapVideos(
-        page.videos,
-        query: query,
-        targetGenre: targetGenre,
-        isManualSearch: isManualSearch,
+    if (!isManualSearch) {
+      return _cachedSearch(
+        _cacheKey(query, targetGenre, 1),
+        () async => (await _fetchFirstPage(query, targetGenre: targetGenre))
+            .results,
       );
-    } catch (e) {
-      debugPrint(
-          'YoutubeService: Innertube search failed ($e), falling back to HTML search');
     }
-
-    // 2. Fallback: library HTML search (previous behaviour).
     try {
-      final videos = await _yt.search
-          .search(query)
-          .timeout(const Duration(seconds: 15));
-      if (isManualSearch) {
-        _lastSearchList = videos;
-        _lastSearchQuery = query;
-        _lastSearchUsedInnertube = false;
-        _lastSearchInnertubeToken = null;
-      }
-      return _mapVideos(
-        videos,
-        query: query,
-        targetGenre: targetGenre,
-        isManualSearch: isManualSearch,
-      );
-    } on TransientFailureException catch (e, stack) {
-      FirebaseCrashlytics.instance.recordError(e, stack, fatal: false);
-      debugPrint('YoutubeService TransientFailureException: $e');
-      rethrow;
-    } catch (e, stack) {
-      FirebaseCrashlytics.instance.recordError(e, stack, fatal: false);
+      final outcome = await _fetchFirstPage(query,
+          targetGenre: targetGenre, isManualSearch: true);
+      _lastSearchUsedInnertube = outcome.usedInnertube;
+      _lastSearchInnertubeToken = outcome.innertubeToken;
+      _lastSearchList = outcome.htmlList;
+      _lastSearchQuery = query;
+      return outcome.results;
+    } catch (e) {
+      // Timeouts/network failures are expected noise, not crashes:
+      // log locally only, never to Crashlytics.
       debugPrint('YoutubeService search error (${e.runtimeType}): $e');
       rethrow;
     }
@@ -252,9 +488,9 @@ class YoutubeService {
       if (_lastSearchUsedInnertube) {
         final token = _lastSearchInnertubeToken;
         if (token == null || token.isEmpty) return [];
-        final page = await _innertube
-            .nextPage(token)
-            .timeout(const Duration(seconds: 15));
+        final page = await _withSearchSlot(
+            () => _innertube.nextPage(token).timeout(_attemptTimeout),
+            priority: true);
         _lastSearchInnertubeToken = page.continuationToken;
         return _mapVideos(
           page.videos,
@@ -263,9 +499,9 @@ class YoutubeService {
         );
       }
       if (_lastSearchList == null) return [];
-      final nextPage = await _lastSearchList!
-          .nextPage()
-          .timeout(const Duration(seconds: 15));
+      final nextPage = await _withSearchSlot(
+          () => _lastSearchList!.nextPage().timeout(_attemptTimeout),
+          priority: true);
       if (nextPage == null) return [];
       _lastSearchList = nextPage;
       return _mapVideos(
@@ -295,59 +531,82 @@ class YoutubeService {
     String query, {
     int page = 1,
     String? targetGenre,
-  }) async {
+  }) {
     if (page <= 1) return searchVideos(query, targetGenre: targetGenre);
+    // Cached (memory+disk, stale-while-revalidate) + deduped, so feed
+    // refreshes and duplicate section queries don't re-hit YouTube.
+    return _cachedSearch(
+      _cacheKey(query, targetGenre, page),
+      () => _fetchPage(query, page: page, targetGenre: targetGenre),
+    );
+  }
 
-    // 1. Primary: Innertube JSON search + continuations.
-    try {
-      var current = await _innertube
-          .search(query)
-          .timeout(const Duration(seconds: 15));
-      var mapped = _mapVideos(
-        current.videos,
-        query: query,
-        targetGenre: targetGenre,
-      );
-      var step = 1;
-      while (step < page) {
-        final token = current.continuationToken;
-        if (token == null || token.isEmpty) break;
-        current = await _innertube
-            .nextPage(token)
-            .timeout(const Duration(seconds: 15));
-        mapped = _mapVideos(
-          current.videos,
-          query: query,
-          targetGenre: targetGenre,
-        );
-        step++;
+  Future<List<OnlineSearchResult>> _fetchPage(
+    String query, {
+    required int page,
+    String? targetGenre,
+  }) async {
+    final tokenKey = _cacheKey(query, targetGenre, 0);
+    // Fast path: continuation token for this page already known from a
+    // previous walk — one 7s request instead of re-walking every page.
+    final knownToken = _pageTokens[tokenKey]?[page];
+    if (knownToken != null && knownToken.isNotEmpty) {
+      try {
+        final result = await _withSearchSlot(
+            () => _innertube.nextPage(knownToken).timeout(_attemptTimeout));
+        if (result.continuationToken != null) {
+          (_pageTokens[tokenKey] ??= {})[page + 1] =
+              result.continuationToken!;
+        }
+        final mapped = _mapVideos(result.videos,
+            query: query, targetGenre: targetGenre);
+        if (mapped.isNotEmpty) return mapped;
+      } catch (e) {
+        debugPrint(
+            'YoutubeService: cached-token page fetch failed (${e.runtimeType}), re-walking');
+        _pageTokens.remove(tokenKey);
       }
-      if (mapped.isNotEmpty) return mapped;
-      // Continuation came back empty: fall back to page 1 rather than
-      // showing an empty section.
-      return await searchVideos(query, targetGenre: targetGenre);
-    } catch (e) {
-      debugPrint(
-          'YoutubeService: Innertube paged search failed ($e), trying HTML search');
     }
 
-    // 2. Fallback: library HTML search + nextPage.
+    // Walk Innertube continuations, remembering every page token.
     try {
-      var list =
-          await _yt.search.search(query).timeout(const Duration(seconds: 15));
-      var mapped = _mapVideos(list, query: query, targetGenre: targetGenre);
-      var step = 1;
-      while (step < page) {
-        final next = await list.nextPage().timeout(const Duration(seconds: 15));
-        if (next == null) break;
-        list = next;
-        mapped = _mapVideos(list, query: query, targetGenre: targetGenre);
-        step++;
+      final outcome = await _fetchFirstPage(query, targetGenre: targetGenre);
+      var token = outcome.innertubeToken;
+      if (token != null) (_pageTokens[tokenKey] ??= {})[2] = token;
+      if (!outcome.usedInnertube) {
+        // HTML won the race: paginate its list instead.
+        var list = outcome.htmlList;
+        var mapped = outcome.results;
+        var step = 1;
+        while (step < page && list != null) {
+          final next = await _withSearchSlot(
+              () => list!.nextPage().timeout(_attemptTimeout));
+          if (next == null) break;
+          list = next;
+          mapped = _mapVideos(list, query: query, targetGenre: targetGenre);
+          step++;
+        }
+        if (mapped.isNotEmpty) return mapped;
+      } else {
+        var mapped = outcome.results;
+        var step = 1;
+        while (step < page && token != null && token.isNotEmpty) {
+          final current = await _withSearchSlot(
+              () => _innertube.nextPage(token!).timeout(_attemptTimeout));
+          token = current.continuationToken;
+          if (token != null) {
+            (_pageTokens[tokenKey] ??= {})[step + 2] = token;
+          }
+          mapped = _mapVideos(current.videos,
+              query: query, targetGenre: targetGenre);
+          step++;
+        }
+        if (mapped.isNotEmpty) return mapped;
       }
-      if (mapped.isNotEmpty) return mapped;
+      // Continuation came back empty: page 1 beats an empty section.
       return await searchVideos(query, targetGenre: targetGenre);
-    } catch (e, stack) {
-      FirebaseCrashlytics.instance.recordError(e, stack, fatal: false);
+    } catch (e) {
+      // Timeout/network noise: local log only, no Crashlytics.
       debugPrint('YoutubeService paged search error (${e.runtimeType}): $e');
       return [];
     }
@@ -365,8 +624,8 @@ class YoutubeService {
     // 1. First attempt: Direct YouTube related videos
     if (videoId.isNotEmpty) {
       try {
-        final video = await _yt.videos.get(videoId).timeout(const Duration(seconds: 10));
-        final related = await _yt.videos.getRelatedVideos(video).timeout(const Duration(seconds: 10));
+        final video = await _yt.videos.get(videoId).timeout(const Duration(seconds: 6));
+        final related = await _yt.videos.getRelatedVideos(video).timeout(const Duration(seconds: 6));
         if (related != null) {
           final mapped = _mapVideos(related);
           for (final item in mapped) {
@@ -428,41 +687,29 @@ class YoutubeService {
     String query, {
     String? targetGenre,
   }) async {
-    // 1. Primary: Innertube JSON search.
-    try {
+    // Browse results are cacheable like feed searches; the pagination
+    // state is refreshed whenever a real fetch happens. On a cache hit
+    // loadMoreBrowse simply continues from the last fetched token.
+    var fetched = false;
+    final results = await _cachedSearch(
+      'browse|${_cacheKey(query, targetGenre, 1)}',
+      () async {
+        fetched = true;
+        final outcome =
+            await _fetchFirstPage(query, targetGenre: targetGenre);
+        _lastBrowseQuery = query;
+        _lastBrowseGenre = targetGenre;
+        _browseUsedInnertube = outcome.usedInnertube;
+        _browseInnertubeToken = outcome.innertubeToken;
+        _browseSearchList = outcome.htmlList;
+        return outcome.results;
+      },
+    );
+    if (!fetched) {
       _lastBrowseQuery = query;
       _lastBrowseGenre = targetGenre;
-      final page = await _innertube
-          .search(query)
-          .timeout(const Duration(seconds: 15));
-      _browseInnertubeToken = page.continuationToken;
-      _browseUsedInnertube = true;
-      _browseSearchList = null;
-      return _mapVideos(page.videos, query: query, targetGenre: targetGenre);
-    } catch (e) {
-      debugPrint(
-          'YoutubeService: Innertube browse failed ($e), falling back to HTML search');
     }
-
-    // 2. Fallback: library HTML search (previous behaviour).
-    try {
-      _lastBrowseQuery = query;
-      _lastBrowseGenre = targetGenre;
-      _browseSearchList = await _yt.search
-          .search(query)
-          .timeout(const Duration(seconds: 15));
-      _browseUsedInnertube = false;
-      _browseInnertubeToken = null;
-      return _mapVideos(_browseSearchList!, query: query, targetGenre: targetGenre);
-    } on TransientFailureException catch (e, stack) {
-      FirebaseCrashlytics.instance.recordError(e, stack, fatal: false);
-      debugPrint('YoutubeService browse TransientFailureException: $e');
-      rethrow;
-    } catch (e, stack) {
-      FirebaseCrashlytics.instance.recordError(e, stack, fatal: false);
-      debugPrint('YoutubeService browse error (${e.runtimeType}): $e');
-      rethrow;
-    }
+    return results;
   }
 
   Future<List<OnlineSearchResult>> loadMoreBrowse() async {
@@ -470,22 +717,21 @@ class YoutubeService {
       if (_browseUsedInnertube) {
         final token = _browseInnertubeToken;
         if (token == null || token.isEmpty) return [];
-        final page = await _innertube
-            .nextPage(token)
-            .timeout(const Duration(seconds: 15));
+        final page = await _withSearchSlot(
+            () => _innertube.nextPage(token).timeout(_attemptTimeout),
+            priority: true);
         _browseInnertubeToken = page.continuationToken;
         return _mapVideos(page.videos,
             query: _lastBrowseQuery, targetGenre: _lastBrowseGenre);
       }
       if (_browseSearchList == null) return [];
-      final nextPage = await _browseSearchList!
-          .nextPage()
-          .timeout(const Duration(seconds: 15));
+      final nextPage = await _withSearchSlot(
+          () => _browseSearchList!.nextPage().timeout(_attemptTimeout),
+          priority: true);
       if (nextPage == null) return [];
       _browseSearchList = nextPage;
       return _mapVideos(_browseSearchList!, query: _lastBrowseQuery, targetGenre: _lastBrowseGenre);
-    } catch (e, stack) {
-      FirebaseCrashlytics.instance.recordError(e, stack, fatal: false);
+    } catch (e) {
       debugPrint('YoutubeService loadMoreBrowse error (${e.runtimeType}): $e');
       return [];
     }
@@ -640,6 +886,9 @@ class YoutubeService {
     _lastSearchInnertubeToken = null;
     _lastSearchUsedInnertube = false;
     _streamCache.clear();
+    _searchCache.clear();
+    _pageTokens.clear();
+    _diskCacheSaveTimer?.cancel();
     _yt.close();
   }
 }
@@ -652,4 +901,22 @@ class _CachedStreamUrl {
 
   /// YouTube stream URLs are valid for ~6 hours; cached entries are fresh for 3 hours.
   bool get isValid => DateTime.now().difference(timestamp).inHours < 3;
+}
+class _CachedSearch {
+  final List<OnlineSearchResult> results;
+  final DateTime fetchedAt;
+  const _CachedSearch(this.results, this.fetchedAt);
+}
+
+class _SearchOutcome {
+  final List<OnlineSearchResult> results;
+  final String? innertubeToken;
+  final VideoSearchList? htmlList;
+  final bool usedInnertube;
+  const _SearchOutcome(
+    this.results, {
+    this.innertubeToken,
+    this.htmlList,
+    required this.usedInnertube,
+  });
 }
