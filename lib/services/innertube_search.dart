@@ -53,9 +53,9 @@ class InnertubeSearchClient {
           dio ??
           Dio(
             BaseOptions(
-              connectTimeout: const Duration(seconds: 5),
-              sendTimeout: const Duration(seconds: 5),
-              receiveTimeout: const Duration(seconds: 7),
+              connectTimeout: const Duration(seconds: 15),
+              sendTimeout: const Duration(seconds: 15),
+              receiveTimeout: const Duration(seconds: 20),
               headers: const {
                 'Content-Type': 'application/json',
                 'User-Agent':

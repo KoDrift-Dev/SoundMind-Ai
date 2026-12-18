@@ -23,13 +23,13 @@ class YoutubeService {
   // ---- Search speed layer -------------------------------------------------
   // Root cause of the 15s timeouts: Innertube (15s) then HTML (15s)
   // ran sequentially, and the home feed fired many searches at once.
-  // Now: per-attempt 7s, HTML hedges in after 3s and races Innertube
+  // Now: per-attempt 15s, HTML hedges in after 10s and races Innertube
   // (first non-empty success wins), identical in-flight queries are
   // coalesced, at most 4 searches hit the network at once (manual
   // search jumps the queue), and results are cached memory+disk with
   // stale-while-revalidate so repeat/cold-start feeds render instantly.
-  static const Duration _attemptTimeout = Duration(seconds: 7);
-  static const Duration _hedgeDelay = Duration(seconds: 3);
+  static const Duration _attemptTimeout = Duration(seconds: 15);
+  static const Duration _hedgeDelay = Duration(seconds: 10);
   static const Duration _freshTtl = Duration(minutes: 10);
   static const Duration _staleTtl = Duration(hours: 6);
   static const int _maxConcurrentSearches = 2;
@@ -71,36 +71,10 @@ class YoutubeService {
     }
   }
 
-  // Circuit breaker: after repeated network failures stop hammering
-  // YouTube for a while (backoff doubles, cap 2 min); cached results
-  // are served instead and the network gets room to recover.
-  int _consecutiveNetFailures = 0;
-  DateTime? _breakerOpenUntil;
-  Duration _breakerBackoff = const Duration(seconds: 20);
-
-  bool get _breakerOpen =>
-      _breakerOpenUntil != null && DateTime.now().isBefore(_breakerOpenUntil!);
-
-  void _noteNetSuccess() {
-    _consecutiveNetFailures = 0;
-    _breakerOpenUntil = null;
-    _breakerBackoff = const Duration(seconds: 20);
-  }
-
   void _noteNetFailure(Object e) {
     if (e is DioException) {
       debugPrint(
           'YoutubeService: Dio ${e.type} status=${e.response?.statusCode} ${e.message}');
-    }
-    _consecutiveNetFailures++;
-    if (_consecutiveNetFailures >= 4 && !_breakerOpen) {
-      _breakerOpenUntil = DateTime.now().add(_breakerBackoff);
-      debugPrint(
-          'YoutubeService: circuit breaker open for ${_breakerBackoff.inSeconds}s');
-      final next = _breakerBackoff * 2;
-      _breakerBackoff =
-          next > const Duration(minutes: 2) ? const Duration(minutes: 2) : next;
-      _consecutiveNetFailures = 0;
     }
   }
 
@@ -231,10 +205,6 @@ class YoutubeService {
   ) async {
     await _ensureDiskCacheLoaded();
     final cached = _searchCache[key];
-    if (_breakerOpen) {
-      if (cached != null) return cached.results;
-      throw TimeoutException('Network circuit breaker open');
-    }
     if (cached != null) {
       final age = DateTime.now().difference(cached.fetchedAt);
       if (age < _freshTtl) return cached.results;
@@ -439,7 +409,7 @@ class YoutubeService {
   /// One hedged first-page fetch: Innertube starts immediately, HTML
   /// joins after [_hedgeDelay] if Innertube is still pending; first
   /// non-empty success wins, each attempt capped at [_attemptTimeout].
-  /// Worst case ~10s instead of 15s + 15s sequential.
+  /// Generous timeouts: this user's network needs them (7s cut regressed everything).
   Future<_SearchOutcome> _fetchFirstPage(
     String query, {
     String? targetGenre,
@@ -456,7 +426,6 @@ class YoutubeService {
       void settle(_SearchOutcome? outcome, Object? error, StackTrace? stack) {
         if (completer.isCompleted) return;
         if (outcome != null && outcome.results.isNotEmpty) {
-          _noteNetSuccess();
           completer.complete(outcome);
           return;
         }
@@ -623,7 +592,7 @@ class YoutubeService {
   }) async {
     final tokenKey = _cacheKey(query, targetGenre, 0);
     // Fast path: continuation token for this page already known from a
-    // previous walk — one 7s request instead of re-walking every page.
+    // previous walk — one request instead of re-walking every page.
     final knownToken = _pageTokens[tokenKey]?[page];
     if (knownToken != null && knownToken.isNotEmpty) {
       try {
@@ -699,8 +668,8 @@ class YoutubeService {
     // 1. First attempt: Direct YouTube related videos
     if (videoId.isNotEmpty) {
       try {
-        final video = await _yt.videos.get(videoId).timeout(const Duration(seconds: 6));
-        final related = await _yt.videos.getRelatedVideos(video).timeout(const Duration(seconds: 6));
+        final video = await _yt.videos.get(videoId).timeout(const Duration(seconds: 15));
+        final related = await _yt.videos.getRelatedVideos(video).timeout(const Duration(seconds: 15));
         if (related != null) {
           final mapped = _mapVideos(related);
           for (final item in mapped) {
@@ -746,7 +715,7 @@ class YoutubeService {
     try {
       final suggestions = await _yt.search
           .getQuerySuggestions(clean)
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 15));
       return suggestions.toList();
     } catch (_) {
       return [];
@@ -839,7 +808,7 @@ class YoutubeService {
 
   Future<StreamManifest?> _manifestWithClient(
       String videoId, YoutubeApiClient client,
-      {Duration timeout = const Duration(seconds: 4),
+      {Duration timeout = const Duration(seconds: 10),
       bool requireWatchPage = false}) async {
     try {
       final manifest = await _yt.videos.streamsClient
@@ -868,13 +837,13 @@ class YoutubeService {
   /// is rejected there, pass 2 retries the strongest clients WITH the
   /// watch page, which attaches its cookies + X-Goog-Visitor-Id to the
   /// player request; on a residential IP that session often passes the
-  /// bot-check that bare API calls fail. Total budget 14s.
+  /// bot-check that bare API calls fail. Total budget 45s, 10s per client.
   Future<StreamManifest?> _fetchManifestFast(String videoId) async {
     final clients = List<YoutubeApiClient>.of(_streamClients);
     final winner = _lastWinningClient;
     if (winner != null && clients.remove(winner)) clients.insert(0, winner);
     final sw = Stopwatch()..start();
-    const budget = Duration(seconds: 14);
+    const budget = Duration(seconds: 45);
 
     Future<StreamManifest?> tryClients(
         List<YoutubeApiClient> list, bool watchPage, Duration perClientMax) async {
@@ -886,14 +855,13 @@ class YoutubeService {
             timeout: perClient, requireWatchPage: watchPage);
         if (manifest != null) {
           _lastWinningClient = client;
-          _noteNetSuccess();
           return manifest;
         }
       }
       return null;
     }
 
-    final fast = await tryClients(clients, false, const Duration(seconds: 3));
+    final fast = await tryClients(clients, false, const Duration(seconds: 10));
     if (fast != null) return fast;
     return tryClients(
       [
@@ -903,7 +871,7 @@ class YoutubeService {
         YoutubeApiClient.androidVr,
       ],
       true,
-      const Duration(seconds: 5),
+      const Duration(seconds: 10),
     );
   }
 
