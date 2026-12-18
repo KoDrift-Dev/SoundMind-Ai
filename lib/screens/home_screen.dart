@@ -934,6 +934,24 @@ class _HomeScreenState extends State<HomeScreen>
           popularResults.expand((r) => r).toList(),
           sourceBoost: 6);
 
+      // Staged render: top sections show as soon as they land (cache
+      // makes this instant on repeat opens); lower sections fill in
+      // after, instead of the whole feed waiting on every query.
+      if (mounted && (featuredCombined.isNotEmpty || popularCombined.isNotEmpty)) {
+        setState(() {
+          if (featuredCombined.isNotEmpty) {
+            _featuredOnlinePool = featuredCombined.take(40).toList();
+          }
+          if (popularCombined.isNotEmpty) {
+            _popularOnlinePool = popularCombined.take(40).toList();
+          }
+          _onlineFeedPool =
+              taste.rankOnline([...featuredCombined, ...popularCombined])
+                  .take(80)
+                  .toList();
+        });
+      }
+
       // 3. Your Music Pool: genres shuffled before picking, so different
       // genres are queried on every refresh
       final Set<String> topGenres = {

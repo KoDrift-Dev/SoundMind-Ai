@@ -28,8 +28,53 @@ class YoutubeService {
   // coalesced, at most 4 searches hit the network at once (manual
   // search jumps the queue), and results are cached memory+disk with
   // stale-while-revalidate so repeat/cold-start feeds render instantly.
-  static const Duration _attemptTimeout = Duration(seconds: 15);
-  static const Duration _hedgeDelay = Duration(seconds: 10);
+  // Adaptive timeouts: fixed short timeouts (7s) regressed everything
+  // on a slow network; fixed long ones make fast networks wait. We
+  // measure real request latency (EWMA, persisted) and size timeouts
+  // from it: slow network -> generous, fast network -> snappy.
+  double _latencyEwmaMs = 4000;
+  bool _prefsLoaded = false;
+
+  Duration get _attemptTimeout => Duration(
+      milliseconds: (_latencyEwmaMs * 3).clamp(8000, 25000).round());
+  Duration get _hedgeDelay => Duration(
+      milliseconds: (_latencyEwmaMs * 1.5).clamp(4000, 12000).round());
+  Duration get _manifestTimeout => Duration(
+      milliseconds: (_latencyEwmaMs * 2.5).clamp(8000, 20000).round());
+
+  void _recordLatency(Stopwatch sw) {
+    final ms = sw.elapsedMilliseconds.toDouble();
+    if (ms <= 0) return;
+    _latencyEwmaMs = _latencyEwmaMs * 0.7 + ms * 0.3;
+    unawaited(_persistNetProfile());
+  }
+
+  Future<void> _persistNetProfile() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble('yt_latency_ewma_ms', _latencyEwmaMs);
+      final w = _lastWinningClient;
+      if (w != null) {
+        await prefs.setInt('yt_winning_client_idx', _streamClients.indexOf(w));
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _ensureNetProfileLoaded() async {
+    if (_prefsLoaded) return;
+    _prefsLoaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getDouble('yt_latency_ewma_ms');
+      if (saved != null && saved > 0) _latencyEwmaMs = saved;
+      final winnerIdx = prefs.getInt('yt_winning_client_idx');
+      if (winnerIdx != null &&
+          winnerIdx >= 0 &&
+          winnerIdx < _streamClients.length) {
+        _lastWinningClient = _streamClients[winnerIdx];
+      }
+    } catch (_) {}
+  }
   static const Duration _freshTtl = Duration(minutes: 10);
   static const Duration _staleTtl = Duration(hours: 6);
   static const int _maxConcurrentSearches = 2;
@@ -203,6 +248,7 @@ class YoutubeService {
     String key,
     Future<List<OnlineSearchResult>> Function() fetch,
   ) async {
+    await _ensureNetProfileLoaded();
     await _ensureDiskCacheLoaded();
     final cached = _searchCache[key];
     if (cached != null) {
@@ -417,6 +463,7 @@ class YoutubeService {
   }) {
     return _withSearchSlot(priority: isManualSearch, () {
       final completer = Completer<_SearchOutcome>();
+      final fetchSw = Stopwatch()..start();
       var settled = 0;
       var htmlStarted = false;
       Object? lastError;
@@ -426,6 +473,7 @@ class YoutubeService {
       void settle(_SearchOutcome? outcome, Object? error, StackTrace? stack) {
         if (completer.isCompleted) return;
         if (outcome != null && outcome.results.isNotEmpty) {
+          _recordLatency(fetchSw);
           completer.complete(outcome);
           return;
         }
@@ -843,7 +891,7 @@ class YoutubeService {
     final winner = _lastWinningClient;
     if (winner != null && clients.remove(winner)) clients.insert(0, winner);
     final sw = Stopwatch()..start();
-    const budget = Duration(seconds: 45);
+    const budget = Duration(seconds: 60);
 
     Future<StreamManifest?> tryClients(
         List<YoutubeApiClient> list, bool watchPage, Duration perClientMax) async {
@@ -855,13 +903,14 @@ class YoutubeService {
             timeout: perClient, requireWatchPage: watchPage);
         if (manifest != null) {
           _lastWinningClient = client;
+          _recordLatency(sw);
           return manifest;
         }
       }
       return null;
     }
 
-    final fast = await tryClients(clients, false, const Duration(seconds: 10));
+    final fast = await tryClients(clients, false, _manifestTimeout);
     if (fast != null) return fast;
     return tryClients(
       [
@@ -871,7 +920,7 @@ class YoutubeService {
         YoutubeApiClient.androidVr,
       ],
       true,
-      const Duration(seconds: 10),
+      _manifestTimeout,
     );
   }
 
@@ -902,6 +951,7 @@ class YoutubeService {
     }
     // Dedupe concurrent resolves of the same video (tap + queue refill).
     return _streamInFlight.putIfAbsent(videoId, () async {
+      await _ensureNetProfileLoaded();
       _streamResolveStarted();
       final sw = Stopwatch()..start();
       try {
