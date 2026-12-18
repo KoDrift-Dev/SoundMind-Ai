@@ -862,7 +862,7 @@ class _HomeScreenState extends State<HomeScreen>
   ) async {
     try {
       return await future.timeout(
-        const Duration(seconds: 8),
+        const Duration(seconds: 20),
         onTimeout: () => <OnlineSearchResult>[],
       );
     } catch (e) {
@@ -899,9 +899,9 @@ class _HomeScreenState extends State<HomeScreen>
       // Queries run in parallel (searchVideosPage keeps no shared state),
       // so rotating to deeper pages stays fast on refresh.
       final featuredQueries = personalized.isNotEmpty
-          ? personalized.take(3).toList()
+          ? personalized.take(2).toList()
           : featuredGenres
-              .take(3)
+              .take(2)
               .map((g) => '${YoutubeService.queryForGenre(g)} featured hits')
               .toList();
       final featuredResults = await Future.wait(
@@ -921,7 +921,7 @@ class _HomeScreenState extends State<HomeScreen>
       final trendingQueries = List<String>.from(_trendingQueryVariants)
         ..shuffle(_feedRandom);
       final popularResults = await Future.wait(
-        trendingQueries.take(2).map((query) => _safeFeedSearch(
+        trendingQueries.take(1).map((query) => _safeFeedSearch(
               _youtubeService.searchVideosPage(
                 query,
                 page: popularPage,
@@ -948,7 +948,7 @@ class _HomeScreenState extends State<HomeScreen>
       };
       final shuffledTopGenres = topGenres.toList()..shuffle(_feedRandom);
       final yourMusicResults = await Future.wait(
-        shuffledTopGenres.take(3).map((genre) => _safeFeedSearch(
+        shuffledTopGenres.take(2).map((genre) => _safeFeedSearch(
               _youtubeService.searchVideosPage(
                 YoutubeService.queryForGenre(genre),
                 page: yourMusicPage,
@@ -964,7 +964,6 @@ class _HomeScreenState extends State<HomeScreen>
       final newReleaseResults = await Future.wait(
         const [
           'new Pakistani songs 2026 latest release',
-          'Bollywood new songs 2026 latest',
         ].map((query) => _safeFeedSearch(
               _youtubeService.searchVideosPage(query,
                   page: popularPage, targetGenre: 'Trending'),
@@ -1059,7 +1058,7 @@ class _HomeScreenState extends State<HomeScreen>
             ];
       _moreForYouPage++;
       final results = await Future.wait(
-        effective.take(3).map((q) => _safeFeedSearch(
+        effective.take(2).map((q) => _safeFeedSearch(
               _youtubeService.searchVideosPage(q,
                   page: _moreForYouPage, targetGenre: 'Trending'),
               'MoreForYou "$q"',
