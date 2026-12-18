@@ -73,6 +73,26 @@ class YoutubeService {
           winnerIdx < _streamClients.length) {
         _lastWinningClient = _streamClients[winnerIdx];
       }
+      final cooldownMs = prefs.getInt('yt_bot_cooldown_until_ms');
+      if (cooldownMs != null) {
+        final until = DateTime.fromMillisecondsSinceEpoch(cooldownMs);
+        if (until.isAfter(DateTime.now())) _botCooldownUntil = until;
+      }
+      // Restore persisted stream URLs (valid ~3h) so repeat plays and
+      // app restarts need no manifest request at all.
+      final rawCache = prefs.getString('yt_stream_cache_v1');
+      if (rawCache != null) {
+        final decoded = jsonDecode(rawCache);
+        if (decoded is Map) {
+          decoded.forEach((id, v) {
+            if (v is Map && v['u'] is String && v['t'] is int) {
+              final entry = _CachedStreamUrl(v['u'] as String,
+                  DateTime.fromMillisecondsSinceEpoch(v['t'] as int));
+              if (entry.isValid) _streamCache[id.toString()] = entry;
+            }
+          });
+        }
+      }
     } catch (_) {}
   }
   static const Duration _freshTtl = Duration(minutes: 10);
@@ -832,96 +852,156 @@ class YoutubeService {
   final Map<String, _CachedStreamUrl> _streamCache = {};
   final Map<String, Future<String?>> _streamInFlight = {};
 
-  /// Client fallback chain for stream manifests. A single client
-  /// (androidSdkless) hanging used to burn the whole 15s timeout and
-  /// fail playback; now clients race in parallel waves with a short
-  /// per-attempt timeout and the first usable manifest wins.
-  // androidMusic dropped: its endpoint now answers HTTP 400 for every
-  // video (verified 18 Dec 2026), it only burned budget. safari/android
-  // added — different client families fail independently under
-  // YouTube's bot-check ("Sign in to confirm you're not a bot"), which
-  // is what VideoUnavailableException actually meant for public videos
-  // like kw4tT7SCmaY (Afreen Afreen, Coke Studio).
+  /// Stream clients: deliberately SHORT. Hammering 7 clients x 2 passes
+  /// x alternate uploads (28s of burst requests) is exactly the pattern
+  /// that trips YouTube's IP bot-check ("Sign in to confirm you're not
+  /// a bot" -> VideoUnplayable/Unavailable on public videos). Long-term
+  /// proper behaviour: ONE primary attempt (learned best, else
+  /// androidSdkless — no PO token needed), and only if that is
+  /// bot-checked, ONE alternate (androidVr / tv — also
+  /// PO-token-free) with the watch-page session. Then stop.
   static List<YoutubeApiClient> get _streamClients => [
-        YoutubeApiClient.androidVr,
         YoutubeApiClient.androidSdkless,
+        YoutubeApiClient.androidVr,
         YoutubeApiClient.tv,
-        YoutubeApiClient.safari,
-        YoutubeApiClient.ios,
-        YoutubeApiClient.mweb,
-        YoutubeApiClient.android,
       ];
 
   YoutubeApiClient? _lastWinningClient;
 
-  Future<StreamManifest?> _manifestWithClient(
+  // ---- Bot-check pacing + cooldown -------------------------------------
+  // Minimum gap between manifest requests so resolves never burst, and
+  // a cooldown after a confirmed bot-check: firing more requests while
+  // flagged only extends the flag. During cooldown we fail fast with an
+  // honest message instead of burning 25s per tap.
+  static const Duration _minManifestGap = Duration(milliseconds: 2500);
+  static const Duration _botCooldown = Duration(seconds: 90);
+  DateTime? _lastManifestAt;
+  DateTime? _botCooldownUntil;
+  Future<void> _paceChain = Future.value();
+
+  /// Human-readable reason for the last stream failure (for UI).
+  String? lastStreamFailureMessage;
+
+  bool get inBotCooldown => _inBotCooldown;
+
+  bool get _inBotCooldown =>
+      _botCooldownUntil != null &&
+      DateTime.now().isBefore(_botCooldownUntil!);
+
+  Future<void> _paceManifestRequest() {
+    final prev = _paceChain;
+    final completer = Completer<void>();
+    _paceChain = completer.future;
+    return prev.then((_) async {
+      final last = _lastManifestAt;
+      if (last != null) {
+        final wait = _minManifestGap - DateTime.now().difference(last);
+        if (wait > Duration.zero) await Future.delayed(wait);
+      }
+      _lastManifestAt = DateTime.now();
+      completer.complete();
+    });
+  }
+
+  bool _looksLikeBotCheck(Object e) {
+    final t = e.toString().toLowerCase();
+    return t.contains('not a bot') ||
+        t.contains('sign in to confirm') ||
+        e is VideoUnplayableException ||
+        e is VideoUnavailableException;
+  }
+
+  /// Returns (manifest, wasBotCheck).
+  Future<(StreamManifest?, bool)> _manifestWithClient(
       String videoId, YoutubeApiClient client,
       {Duration timeout = const Duration(seconds: 10),
       bool requireWatchPage = false}) async {
+    await _paceManifestRequest();
     try {
       final manifest = await _yt.videos.streamsClient
           .getManifest(videoId,
               ytClients: [client], requireWatchPage: requireWatchPage)
           .timeout(timeout);
-      if (manifest.muxed.isEmpty && manifest.audioOnly.isEmpty) return null;
-      return manifest;
+      if (manifest.muxed.isEmpty && manifest.audioOnly.isEmpty) {
+        return (null, false);
+      }
+      return (manifest, false);
     } catch (e) {
-      // Log the reason, not just the type: VideoUnplayableException
-      // carries "Sign in to confirm you're not a bot" vs a real
-      // restriction — very different problems, same exception family.
       final reason = e.toString().replaceAll('\n', ' ');
       debugPrint(
           'YoutubeService: manifest client failed for $videoId wp=$requireWatchPage (${e.runtimeType}): ${reason.length > 160 ? reason.substring(0, 160) : reason}');
-      return null;
+      return (null, _looksLikeBotCheck(e));
     }
   }
 
-  /// Sequential fastest-first (last winner first): parallel waves of 3
-  /// saturated weak networks so ALL clients timed out together. One
-  /// client at a time gets the full bandwidth.
-  ///
-  /// Two passes: pass 1 skips the watch page (requireWatchPage:false) —
-  /// faster, and the watch page is itself bot-checked. If every client
-  /// is rejected there, pass 2 retries the strongest clients WITH the
-  /// watch page, which attaches its cookies + X-Goog-Visitor-Id to the
-  /// player request; on a residential IP that session often passes the
-  /// bot-check that bare API calls fail. Total budget 45s, 10s per client.
+  /// At most TWO manifest requests per resolve, paced. Primary first;
+  /// alternate only when the primary was bot-checked (a network timeout
+  /// on a slow connection is not fixed by switching clients, and extra
+  /// requests only deepen the flag).
   Future<StreamManifest?> _fetchManifestFast(String videoId) async {
-    final clients = List<YoutubeApiClient>.of(_streamClients);
-    final winner = _lastWinningClient;
-    if (winner != null && clients.remove(winner)) clients.insert(0, winner);
-    final sw = Stopwatch()..start();
-    const budget = Duration(seconds: 60);
-
-    Future<StreamManifest?> tryClients(
-        List<YoutubeApiClient> list, bool watchPage, Duration perClientMax) async {
-      for (final client in list) {
-        final remaining = budget - sw.elapsed;
-        if (remaining <= const Duration(milliseconds: 800)) return null;
-        final perClient = remaining < perClientMax ? remaining : perClientMax;
-        final manifest = await _manifestWithClient(videoId, client,
-            timeout: perClient, requireWatchPage: watchPage);
-        if (manifest != null) {
-          _lastWinningClient = client;
-          _recordLatency(sw);
-          return manifest;
-        }
-      }
+    await _ensureNetProfileLoaded();
+    if (_inBotCooldown) {
+      final secs =
+          _botCooldownUntil!.difference(DateTime.now()).inSeconds;
+      lastStreamFailureMessage =
+          'YouTube is rate-limiting this connection. Please wait about ${secs}s and try again, or switch network (mobile data).';
+      debugPrint('YoutubeService: bot-check cooldown, ${secs}s left');
       return null;
     }
+    final primary = _lastWinningClient ?? YoutubeApiClient.androidSdkless;
+    final alternate = primary == YoutubeApiClient.androidVr
+        ? YoutubeApiClient.tv
+        : YoutubeApiClient.androidVr;
+    final sw = Stopwatch()..start();
 
-    final fast = await tryClients(clients, false, _manifestTimeout);
-    if (fast != null) return fast;
-    return tryClients(
-      [
-        YoutubeApiClient.tv,
-        YoutubeApiClient.safari,
-        YoutubeApiClient.androidSdkless,
-        YoutubeApiClient.androidVr,
-      ],
-      true,
-      _manifestTimeout,
-    );
+    final (first, firstBot) = await _manifestWithClient(videoId, primary,
+        timeout: _manifestTimeout, requireWatchPage: false);
+    if (first != null) {
+      _lastWinningClient = primary;
+      lastStreamFailureMessage = null;
+      _recordLatency(sw);
+      unawaited(_persistNetProfile());
+      return first;
+    }
+    if (!firstBot) {
+      lastStreamFailureMessage =
+          'Could not reach YouTube in time. Check your connection and try again.';
+      return null;
+    }
+    // Bot-checked: one paced alternate with the watch-page session
+    // (cookies + visitor id), which often passes on a residential IP.
+    final (second, secondBot) = await _manifestWithClient(videoId, alternate,
+        timeout: _manifestTimeout, requireWatchPage: true);
+    if (second != null) {
+      _lastWinningClient = alternate;
+      lastStreamFailureMessage = null;
+      _recordLatency(sw);
+      unawaited(_persistNetProfile());
+      return second;
+    }
+    if (secondBot) {
+      _botCooldownUntil = DateTime.now().add(_botCooldown);
+      unawaited(_persistBotCooldown());
+      lastStreamFailureMessage =
+          'YouTube is rate-limiting this connection right now. Wait a minute and try again, or switch to mobile data.';
+      debugPrint(
+          'YoutubeService: bot-check confirmed, cooling down ${_botCooldown.inSeconds}s');
+    } else {
+      lastStreamFailureMessage =
+          'Could not load this stream. Check your connection and try again.';
+    }
+    return null;
+  }
+
+  Future<void> _persistBotCooldown() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final until = _botCooldownUntil;
+      if (until != null) {
+        await prefs.setInt(
+            'yt_bot_cooldown_until_ms', until.millisecondsSinceEpoch);
+      }
+    } catch (_) {}
   }
 
   String? _pickStreamUrl(StreamManifest manifest) {
@@ -959,6 +1039,7 @@ class YoutubeService {
         final url = manifest == null ? null : _pickStreamUrl(manifest);
         if (url != null && url.isNotEmpty) {
           _streamCache[videoId] = _CachedStreamUrl(url, DateTime.now());
+          unawaited(_persistStreamCache());
           debugPrint(
               'YoutubeService: $videoId stream resolved in ${sw.elapsedMilliseconds}ms');
           return url;
@@ -1004,6 +1085,25 @@ class YoutubeService {
       debugPrint('YoutubeService getFreshStreamForQuality error (${e.runtimeType}): $e');
       return null;
     }
+  }
+
+  Future<void> _persistStreamCache() async {
+    try {
+      _streamCache.removeWhere((_, v) => !v.isValid);
+      final entries = _streamCache.entries.toList()
+        ..sort((a, b) => b.value.timestamp.compareTo(a.value.timestamp));
+      final capped = entries.take(50);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+          'yt_stream_cache_v1',
+          jsonEncode({
+            for (final e in capped)
+              e.key: {
+                'u': e.value.url,
+                't': e.value.timestamp.millisecondsSinceEpoch,
+              }
+          }));
+    } catch (_) {}
   }
 
   void clearStreamCache() {

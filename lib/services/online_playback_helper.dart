@@ -47,11 +47,10 @@ class OnlinePlaybackHelper {
       if (streamUrl != null && streamUrl.isNotEmpty) {
         AudioPlayerService.instance.hydratePendingTrack(streamUrl);
       } else {
-        AudioPlayerService.instance.markPendingTrackFailed('Unable to load stream');
-        NotificationService.instance.addError(
-          'Streaming Unavailable',
-          'Could not stream "${track.title}". Please try another track.',
-        );
+        final reason = youtubeService.lastStreamFailureMessage ??
+            'Could not stream "${track.title}". Please try another track.';
+        AudioPlayerService.instance.markPendingTrackFailed(reason);
+        NotificationService.instance.addError('Streaming Unavailable', reason);
       }
     }).catchError((e) {
       debugPrint('OnlinePlaybackHelper: Error resolving stream: $e');
@@ -69,6 +68,9 @@ class OnlinePlaybackHelper {
       OnlineSearchResult track, YoutubeService youtubeService) async {
     final direct = await youtubeService.getAudioStreamUrl(track.id);
     if (direct != null && direct.isNotEmpty) return direct;
+    // Bot-check is IP-level: alternate uploads hit the same flag and
+    // only add burst requests. One alternate max, none in cooldown.
+    if (youtubeService.inBotCooldown) return null;
 
     debugPrint(
         'OnlinePlaybackHelper: ${track.id} unavailable, searching alternate upload for "${track.title}"');
@@ -80,7 +82,7 @@ class OnlinePlaybackHelper {
       var tried = 0;
       for (final alt in results) {
         if (alt.id == track.id || alt.id.isEmpty) continue;
-        if (++tried > 3) break;
+        if (++tried > 1) break;
         debugPrint(
             'OnlinePlaybackHelper: trying alternate ${alt.id} "${alt.title}"');
         final url = await youtubeService.getAudioStreamUrl(alt.id);
