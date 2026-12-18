@@ -39,7 +39,16 @@ class AppDatabase {
     _initCompleter = completer;
 
     try {
-      final db = await _initDatabase();
+      Database db;
+      try {
+        db = await _initDatabase();
+      } catch (e) {
+        // One retry: a transient open failure (locked file, pragma hiccup)
+        // must not permanently kill the library scan for the session.
+        debugPrint('AppDatabase: open failed, retrying once: $e');
+        _db = null;
+        db = await _initDatabase();
+      }
       _db = db;
       completer.complete(db);
       return db;
@@ -58,12 +67,26 @@ class AppDatabase {
       path,
       version: _databaseVersion,
       onConfigure: (db) async {
-        await db.execute('PRAGMA foreign_keys = ON;');
-        // WAL (Write-Ahead Logging) returns a row with the mode name ('wal'),
-        // Android SQLiteDatabase requires rawQuery for PRAGMAs that return results.
-        await db.rawQuery('PRAGMA journal_mode = WAL;');
-        await db.execute('PRAGMA synchronous = NORMAL;');
-        await db.execute('PRAGMA busy_timeout = 5000;');
+        // ALL PRAGMAs go through rawQuery: several of them (journal_mode,
+        // busy_timeout, synchronous) return a result row, and Android's
+        // SQLiteDatabase throws "Queries can be performed using
+        // SQLiteDatabase query or rawQuery methods only" when such a
+        // statement is sent via execute() — which aborted the whole
+        // database open and silently killed the library scan.
+        // Each pragma is best-effort: a config failure must never
+        // prevent the database from opening.
+        for (final pragma in const [
+          'PRAGMA foreign_keys = ON;',
+          'PRAGMA journal_mode = WAL;',
+          'PRAGMA synchronous = NORMAL;',
+          'PRAGMA busy_timeout = 5000;',
+        ]) {
+          try {
+            await db.rawQuery(pragma);
+          } catch (e) {
+            debugPrint('AppDatabase: $pragma failed (continuing): $e');
+          }
+        }
       },
       onCreate: (db, version) async {
         await _ensureSchema(db);
