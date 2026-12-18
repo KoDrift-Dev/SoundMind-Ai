@@ -948,7 +948,7 @@ class _HomeScreenState extends State<HomeScreen>
       };
       final shuffledTopGenres = topGenres.toList()..shuffle(_feedRandom);
       final yourMusicResults = await Future.wait(
-        shuffledTopGenres.take(4).map((genre) => _safeFeedSearch(
+        shuffledTopGenres.take(3).map((genre) => _safeFeedSearch(
               _youtubeService.searchVideosPage(
                 YoutubeService.queryForGenre(genre),
                 page: yourMusicPage,

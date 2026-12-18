@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show compute;
+
 import 'package:dio/dio.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
@@ -54,7 +56,16 @@ class InnertubeSearchClient {
               connectTimeout: const Duration(seconds: 5),
               sendTimeout: const Duration(seconds: 5),
               receiveTimeout: const Duration(seconds: 7),
-              headers: const {'Content-Type': 'application/json'},
+              headers: const {
+                'Content-Type': 'application/json',
+                'User-Agent':
+                    'Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36',
+                'Accept': 'application/json',
+                'Accept-Encoding': 'gzip',
+                'Origin': 'https://www.youtube.com',
+                'X-YouTube-Client-Name': '1',
+                'X-YouTube-Client-Version': _clientVersion,
+              },
             ),
           );
 
@@ -74,31 +85,62 @@ class InnertubeSearchClient {
     final body = _requestBody()
       ..['query'] = query
       ..['params'] = _videoOnlyParams;
-    final data = await _post(body);
-    return _parseSearchResponse(data);
+    final raw = await _post(body);
+    // JSON decode + tree walk off the main isolate (frame skips).
+    final parsed = await compute(_parseRawSearch, raw);
+    return _toPage(parsed);
   }
 
   /// Next page using a continuation token from a previous page.
   Future<InnertubeSearchPage> nextPage(String continuationToken) async {
     final body = _requestBody()..['continuation'] = continuationToken;
-    final data = await _post(body);
-    return _parseContinuationResponse(data);
+    final raw = await _post(body);
+    final parsed = await compute(_parseRawContinuation, raw);
+    return _toPage(parsed);
   }
 
-  Future<Map<String, dynamic>> _post(Map<String, dynamic> body) async {
-    final response = await _dio.post<Map<String, dynamic>>(
+  InnertubeSearchPage _toPage(Map<String, dynamic> parsed) {
+    final videos = <Video>[];
+    for (final m in (parsed['videos'] as List? ?? const [])) {
+      final map = Map<String, dynamic>.from(m as Map);
+      try {
+        videos.add(Video(
+          VideoId(map['id'] as String),
+          map['title'] as String,
+          map['author'] as String,
+          ChannelId(map['channelId'] as String),
+          null,
+          map['published'] as String?,
+          null,
+          map['description'] as String? ?? '',
+          map['durationSec'] == null
+              ? null
+              : Duration(seconds: map['durationSec'] as int),
+          ThumbnailSet(map['id'] as String),
+          null,
+          Engagement(map['views'] as int? ?? 0, null, null),
+          map['live'] as bool? ?? false,
+        ));
+      } catch (_) {}
+    }
+    return InnertubeSearchPage(videos, parsed['token'] as String?);
+  }
+
+  Future<String> _post(Map<String, dynamic> body) async {
+    final response = await _dio.post<String>(
       '$_endpoint?key=$_apiKey',
       data: jsonEncode(body),
+      options: Options(responseType: ResponseType.plain),
     );
     final data = response.data;
-    if (data == null) {
+    if (data == null || data.isEmpty) {
       throw const FormatException('Innertube search returned an empty body');
     }
     return data;
   }
 
-  InnertubeSearchPage _parseSearchResponse(Map<String, dynamic> data) {
-    final videos = <Video>[];
+  static Map<String, dynamic> _parseSearchResponse(Map<String, dynamic> data) {
+    final videos = <Map<String, dynamic>>[];
     String? token;
     for (final section in _sectionContents(data)) {
       final map = section is Map<String, dynamic> ? section : null;
@@ -116,11 +158,11 @@ class InnertubeSearchClient {
                 as String?;
       }
     }
-    return InnertubeSearchPage(videos, token);
+    return {'videos': videos, 'token': token};
   }
 
-  InnertubeSearchPage _parseContinuationResponse(Map<String, dynamic> data) {
-    final videos = <Video>[];
+  static Map<String, dynamic> _parseContinuationResponse(Map<String, dynamic> data) {
+    final videos = <Map<String, dynamic>>[];
     String? token;
     final commands = data['onResponseReceivedCommands'] as List? ?? const [];
     for (final command in commands) {
@@ -154,10 +196,10 @@ class InnertubeSearchClient {
         if (video != null) videos.add(video);
       }
     }
-    return InnertubeSearchPage(videos, token);
+    return {'videos': videos, 'token': token};
   }
 
-  List<dynamic> _sectionContents(Map<String, dynamic> data) {
+  static List<dynamic> _sectionContents(Map<String, dynamic> data) {
     try {
       final contents =
           data['contents']?['twoColumnSearchResultsRenderer']?['primaryContents']?['sectionListRenderer']?['contents']
@@ -170,7 +212,7 @@ class InnertubeSearchClient {
 
   /// Parses one `videoRenderer` item into a [Video], or null when the item
   /// is not a video or is missing required fields. Never throws.
-  Video? _parseVideoItem(dynamic item) {
+  static Map<String, dynamic>? _parseVideoItem(dynamic item) {
     try {
       final map = item is Map<String, dynamic> ? item : null;
       final renderer = map?['videoRenderer'] as Map<String, dynamic>?;
@@ -207,27 +249,23 @@ class InnertubeSearchClient {
 
       final viewCount = _parseViewCount(renderer['viewCountText']);
 
-      return Video(
-        VideoId(videoId),
-        title,
-        author,
-        ChannelId(channelId),
-        null, // uploadDate: not needed by the app; raw text is below.
-        publishedText,
-        null, // publishDate
-        description,
-        duration,
-        ThumbnailSet(videoId),
-        null, // keywords
-        Engagement(viewCount, null, null),
-        _isLive(renderer),
-      );
+      return {
+        'id': videoId,
+        'title': title,
+        'author': author,
+        'channelId': channelId,
+        'published': publishedText,
+        'description': description,
+        'durationSec': duration?.inSeconds,
+        'views': viewCount,
+        'live': _isLive(renderer),
+      };
     } catch (_) {
       return null;
     }
   }
 
-  String? _channelId(Map<String, dynamic> renderer) {
+  static String? _channelId(Map<String, dynamic> renderer) {
     try {
       final runs = renderer['ownerText']?['runs'] as List?;
       if (runs == null || runs.isEmpty) return null;
@@ -242,7 +280,7 @@ class InnertubeSearchClient {
     }
   }
 
-  dynamic _firstSnippet(dynamic snippets) {
+  static dynamic _firstSnippet(dynamic snippets) {
     try {
       final list = snippets as List?;
       if (list == null || list.isEmpty) return null;
@@ -254,7 +292,7 @@ class InnertubeSearchClient {
 
   /// Joins the `runs[].text` parts of a title/byline object, falling back
   /// to `simpleText`. Returns null when there is no text at all.
-  String? _runsText(dynamic node) {
+  static String? _runsText(dynamic node) {
     try {
       final map = node is Map<String, dynamic> ? node : null;
       if (map == null) return null;
@@ -278,7 +316,7 @@ class InnertubeSearchClient {
 
   /// Parses "M:SS" / "H:MM:SS" the same way youtube_explode_dart does.
   /// Returns null for live / upcoming videos (no length text).
-  Duration? _parseDuration(String? text) {
+  static Duration? _parseDuration(String? text) {
     if (text == null) return null;
     final clean = text.trim();
     if (clean.isEmpty || clean == 'LIVE' || clean == 'SHORTS') return null;
@@ -307,7 +345,7 @@ class InnertubeSearchClient {
   }
 
   /// Parses the view count ("1.2M views", "123,456 views", "No views").
-  int _parseViewCount(dynamic node) {
+  static int _parseViewCount(dynamic node) {
     try {
       final map = node is Map<String, dynamic> ? node : null;
       if (map == null) return 0;
@@ -322,7 +360,7 @@ class InnertubeSearchClient {
     }
   }
 
-  bool _isLive(Map<String, dynamic> renderer) {
+  static bool _isLive(Map<String, dynamic> renderer) {
     try {
       final badges = renderer['badges'] as List? ?? const [];
       for (final badge in badges) {
@@ -338,3 +376,12 @@ class InnertubeSearchClient {
     return false;
   }
 }
+
+
+Map<String, dynamic> _parseRawSearch(String raw) =>
+    InnertubeSearchClient._parseSearchResponse(
+        jsonDecode(raw) as Map<String, dynamic>);
+
+Map<String, dynamic> _parseRawContinuation(String raw) =>
+    InnertubeSearchClient._parseContinuationResponse(
+        jsonDecode(raw) as Map<String, dynamic>);

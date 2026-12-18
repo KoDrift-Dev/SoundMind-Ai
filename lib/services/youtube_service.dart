@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:dio/dio.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
@@ -31,7 +32,7 @@ class YoutubeService {
   static const Duration _hedgeDelay = Duration(seconds: 3);
   static const Duration _freshTtl = Duration(minutes: 10);
   static const Duration _staleTtl = Duration(hours: 6);
-  static const int _maxConcurrentSearches = 4;
+  static const int _maxConcurrentSearches = 2;
   static const String _diskCacheKey = 'yt_search_cache_v1';
 
   final Map<String, _CachedSearch> _searchCache = {};
@@ -42,6 +43,66 @@ class YoutubeService {
 
   int _activeSearches = 0;
   final List<Completer<void>> _searchQueue = [];
+
+  // Stream priority: while a stream URL is resolving (user tapped play),
+  // no NEW search/browse request starts — on a weak network the feed
+  // flood was starving playback and everything timed out together.
+  int _streamResolving = 0;
+  final List<Completer<void>> _streamGateWaiters = [];
+
+  Future<void> _waitForStreamGate() async {
+    while (_streamResolving > 0) {
+      final c = Completer<void>();
+      _streamGateWaiters.add(c);
+      await c.future;
+    }
+  }
+
+  void _streamResolveStarted() => _streamResolving++;
+
+  void _streamResolveFinished() {
+    if (_streamResolving > 0) _streamResolving--;
+    if (_streamResolving == 0) {
+      final waiters = List.of(_streamGateWaiters);
+      _streamGateWaiters.clear();
+      for (final w in waiters) {
+        if (!w.isCompleted) w.complete();
+      }
+    }
+  }
+
+  // Circuit breaker: after repeated network failures stop hammering
+  // YouTube for a while (backoff doubles, cap 2 min); cached results
+  // are served instead and the network gets room to recover.
+  int _consecutiveNetFailures = 0;
+  DateTime? _breakerOpenUntil;
+  Duration _breakerBackoff = const Duration(seconds: 20);
+
+  bool get _breakerOpen =>
+      _breakerOpenUntil != null && DateTime.now().isBefore(_breakerOpenUntil!);
+
+  void _noteNetSuccess() {
+    _consecutiveNetFailures = 0;
+    _breakerOpenUntil = null;
+    _breakerBackoff = const Duration(seconds: 20);
+  }
+
+  void _noteNetFailure(Object e) {
+    if (e is DioException) {
+      debugPrint(
+          'YoutubeService: Dio ${e.type} status=${e.response?.statusCode} ${e.message}');
+    }
+    _consecutiveNetFailures++;
+    if (_consecutiveNetFailures >= 4 && !_breakerOpen) {
+      _breakerOpenUntil = DateTime.now().add(_breakerBackoff);
+      debugPrint(
+          'YoutubeService: circuit breaker open for ${_breakerBackoff.inSeconds}s');
+      final next = _breakerBackoff * 2;
+      _breakerBackoff =
+          next > const Duration(minutes: 2) ? const Duration(minutes: 2) : next;
+      _consecutiveNetFailures = 0;
+    }
+  }
 
   Future<void> _acquireSearchSlot({bool priority = false}) {
     if (_activeSearches < _maxConcurrentSearches) {
@@ -68,7 +129,14 @@ class YoutubeService {
 
   Future<T> _withSearchSlot<T>(Future<T> Function() run,
       {bool priority = false}) async {
+    await _waitForStreamGate();
     await _acquireSearchSlot(priority: priority);
+    // A stream resolve may have started while queued: yield to it.
+    if (_streamResolving > 0) {
+      _releaseSearchSlot();
+      await _waitForStreamGate();
+      await _acquireSearchSlot(priority: priority);
+    }
     try {
       return await run();
     } finally {
@@ -85,7 +153,7 @@ class YoutubeService {
         final prefs = await SharedPreferences.getInstance();
         final raw = prefs.getString(_diskCacheKey);
         if (raw == null || raw.isEmpty) return;
-        final decoded = jsonDecode(raw);
+        final decoded = await compute(_decodeJson, raw);
         if (decoded is! Map) return;
         decoded.forEach((key, value) {
           if (key is! String || value is! Map) return;
@@ -143,7 +211,7 @@ class YoutubeService {
           };
         }
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setString(_diskCacheKey, jsonEncode(out));
+        await prefs.setString(_diskCacheKey, await compute(_encodeJson, out));
       } catch (_) {}
     });
   }
@@ -163,6 +231,10 @@ class YoutubeService {
   ) async {
     await _ensureDiskCacheLoaded();
     final cached = _searchCache[key];
+    if (_breakerOpen) {
+      if (cached != null) return cached.results;
+      throw TimeoutException('Network circuit breaker open');
+    }
     if (cached != null) {
       final age = DateTime.now().difference(cached.fetchedAt);
       if (age < _freshTtl) return cached.results;
@@ -384,6 +456,7 @@ class YoutubeService {
       void settle(_SearchOutcome? outcome, Object? error, StackTrace? stack) {
         if (completer.isCompleted) return;
         if (outcome != null && outcome.results.isNotEmpty) {
+          _noteNetSuccess();
           completer.complete(outcome);
           return;
         }
@@ -420,6 +493,7 @@ class YoutubeService {
               null,
               null);
         } catch (e, st) {
+          _noteNetFailure(e);
           debugPrint('YoutubeService: Innertube search failed (${e.runtimeType})');
           settle(null, e, st);
         }
@@ -443,6 +517,7 @@ class YoutubeService {
               null,
               null);
         } catch (e, st) {
+          _noteNetFailure(e);
           debugPrint('YoutubeService: HTML search failed (${e.runtimeType})');
           settle(null, e, st);
         }
@@ -753,12 +828,15 @@ class YoutubeService {
         YoutubeApiClient.mweb,
       ];
 
+  YoutubeApiClient? _lastWinningClient;
+
   Future<StreamManifest?> _manifestWithClient(
-      String videoId, YoutubeApiClient client) async {
+      String videoId, YoutubeApiClient client,
+      {Duration timeout = const Duration(seconds: 4)}) async {
     try {
       final manifest = await _yt.videos.streamsClient
           .getManifest(videoId, ytClients: [client])
-          .timeout(const Duration(seconds: 6));
+          .timeout(timeout);
       if (manifest.muxed.isEmpty && manifest.audioOnly.isEmpty) return null;
       return manifest;
     } catch (e) {
@@ -767,27 +845,28 @@ class YoutubeService {
     }
   }
 
-  /// Races clients in waves of 3 (6s each): worst case ~12s total,
-  /// typical case the fastest client answers in 1-3s. Early winner —
-  /// we never wait for slow clients once one succeeds.
+  /// Sequential fastest-first (last winner first): parallel waves of 3
+  /// saturated weak networks so ALL clients timed out together. One
+  /// client at a time gets the full bandwidth; 4s each, 10s budget.
   Future<StreamManifest?> _fetchManifestFast(String videoId) async {
-    final clients = _streamClients;
-    for (var wave = 0; wave < clients.length; wave += 3) {
-      final batch = clients.skip(wave).take(3).toList();
-      final completer = Completer<StreamManifest?>();
-      var remaining = batch.length;
-      for (final client in batch) {
-        _manifestWithClient(videoId, client).then((manifest) {
-          if (completer.isCompleted) return;
-          if (manifest != null) {
-            completer.complete(manifest);
-          } else if (--remaining == 0) {
-            completer.complete(null);
-          }
-        });
+    final clients = List<YoutubeApiClient>.of(_streamClients);
+    final winner = _lastWinningClient;
+    if (winner != null && clients.remove(winner)) clients.insert(0, winner);
+    final sw = Stopwatch()..start();
+    const budget = Duration(seconds: 10);
+    for (final client in clients) {
+      final remaining = budget - sw.elapsed;
+      if (remaining <= const Duration(milliseconds: 800)) break;
+      final perClient = remaining < const Duration(seconds: 4)
+          ? remaining
+          : const Duration(seconds: 4);
+      final manifest =
+          await _manifestWithClient(videoId, client, timeout: perClient);
+      if (manifest != null) {
+        _lastWinningClient = client;
+        _noteNetSuccess();
+        return manifest;
       }
-      final result = await completer.future;
-      if (result != null) return result;
     }
     return null;
   }
@@ -819,6 +898,7 @@ class YoutubeService {
     }
     // Dedupe concurrent resolves of the same video (tap + queue refill).
     return _streamInFlight.putIfAbsent(videoId, () async {
+      _streamResolveStarted();
       final sw = Stopwatch()..start();
       try {
         final manifest = await _fetchManifestFast(videoId);
@@ -837,6 +917,7 @@ class YoutubeService {
         debugPrint('YoutubeService: $videoId stream error (${e.runtimeType}): $e');
         return null;
       } finally {
+        _streamResolveFinished();
         _streamInFlight.remove(videoId);
       }
     });
@@ -920,3 +1001,7 @@ class _SearchOutcome {
     required this.usedInnertube,
   });
 }
+
+
+Object? _decodeJson(String raw) => jsonDecode(raw);
+String _encodeJson(Map<String, dynamic> value) => jsonEncode(value);

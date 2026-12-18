@@ -408,7 +408,7 @@ class _SearchScreenState extends State<SearchScreen>
       });
     }
 
-    const maxAttempts = 3;
+    const maxAttempts = 2;
     List<OnlineSearchResult>? results;
     dynamic lastError;
 
@@ -435,7 +435,7 @@ class _SearchScreenState extends State<SearchScreen>
         lastError = e;
         debugPrint('Browse feed attempt $attempt failed for genre "$genre": $e');
         if (attempt < maxAttempts) {
-          await Future.delayed(Duration(milliseconds: 500 * attempt));
+          await Future.delayed(Duration(seconds: 2 * attempt));
           if (!mounted || _selectedGenre != genre) return;
         }
       }
@@ -675,7 +675,7 @@ class _SearchScreenState extends State<SearchScreen>
     }
 
     try {
-      const maxAttempts = 3;
+      const maxAttempts = 2;
       dynamic lastError;
       List<OnlineSearchResult>? results;
 
@@ -688,7 +688,7 @@ class _SearchScreenState extends State<SearchScreen>
           lastError = e;
           debugPrint('Online search attempt $attempt failed for "$value": $e');
           if (attempt < maxAttempts) {
-            await Future.delayed(Duration(milliseconds: 500 * attempt));
+            await Future.delayed(Duration(seconds: 2 * attempt));
           }
         }
       }
