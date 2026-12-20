@@ -366,7 +366,7 @@ class _TrackActionMenuState extends State<TrackActionMenu> {
       await OnlinePlaybackHelper.playOnlineTrack(
         context,
         widget.onlineTrack!,
-        YoutubeService(),
+        YoutubeService.instance,
         (playlist, idx) {},
         themeAccent,
       );
@@ -419,7 +419,7 @@ class _TrackActionMenuState extends State<TrackActionMenu> {
         ),
       );
 
-      final yt = YoutubeService();
+      final yt = YoutubeService.instance;
       try {
         final streamUrl = await yt.getAudioStreamUrl(widget.onlineTrack!.id);
         if (streamUrl != null && streamUrl.isNotEmpty) {

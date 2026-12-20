@@ -752,8 +752,14 @@ class _HomeScreenState extends State<HomeScreen>
         .add('System Ready', 'Neural mapping sequence complete.', type: 'system');
     _loadOnlineFeedPool();
     _loadTopTracks();
-    _loadMixes();
-    _loadSingles();
+    // Stagger secondary Online tab preloads so startup doesn't flood the
+    // network/VPN socket pool all at once.
+    Future.delayed(const Duration(milliseconds: 1500), () {
+      if (mounted) _loadMixes();
+    });
+    Future.delayed(const Duration(milliseconds: 2500), () {
+      if (mounted) _loadSingles();
+    });
   }
 
   Future<void> _loadFavoriteKeys() async {
@@ -3022,7 +3028,7 @@ class _OfflineView extends StatelessWidget {
             items: popularItems,
             localTracks: popularLocal,
             accentColor: accentColor,
-            youtubeService: YoutubeService(),
+            youtubeService: YoutubeService.instance,
             onPlaySelected: onPlaySelected,
           ),
           const SizedBox(height: 32),

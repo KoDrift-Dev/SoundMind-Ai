@@ -408,37 +408,29 @@ class _SearchScreenState extends State<SearchScreen>
       });
     }
 
-    const maxAttempts = 2;
     List<OnlineSearchResult>? results;
     dynamic lastError;
 
-    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        if (loadMore) {
-          results = await _youtubeService.loadMoreBrowse();
-        } else {
-          final String query;
-          if (genre == 'All' || genre == 'Trending') {
-            final preferred = UserPreferencesService.instance.getPreferredGenres();
-            if (preferred.isNotEmpty) {
-              query = '${preferred.take(3).join(" ")} hits music';
-            } else {
-              query = 'trending music';
-            }
+    try {
+      if (loadMore) {
+        results = await _youtubeService.loadMoreBrowse();
+      } else {
+        final String query;
+        if (genre == 'All' || genre == 'Trending') {
+          final preferred = UserPreferencesService.instance.getPreferredGenres();
+          if (preferred.isNotEmpty) {
+            query = '${preferred.take(3).join(" ")} hits music';
           } else {
-            query = YoutubeService.queryForGenre(genre);
+            query = 'trending music';
           }
-          results = await _youtubeService.searchBrowse(query, targetGenre: genre);
+        } else {
+          query = YoutubeService.queryForGenre(genre);
         }
-        break; // Success
-      } catch (e) {
-        lastError = e;
-        debugPrint('Browse feed attempt $attempt failed for genre "$genre": $e');
-        if (attempt < maxAttempts) {
-          await Future.delayed(Duration(seconds: 2 * attempt));
-          if (!mounted || _selectedGenre != genre) return;
-        }
+        results = await _youtubeService.searchBrowse(query, targetGenre: genre);
       }
+    } catch (e) {
+      lastError = e;
+      debugPrint('Browse feed failed for genre "$genre": $e');
     }
 
     if (!mounted || _selectedGenre != genre) return;
@@ -675,22 +667,14 @@ class _SearchScreenState extends State<SearchScreen>
     }
 
     try {
-      const maxAttempts = 2;
       dynamic lastError;
       List<OnlineSearchResult>? results;
 
-      for (int attempt = 1; attempt <= maxAttempts; attempt++) {
-        if (!mounted || _query != value) return;
-        try {
-          results = await _youtubeService.searchVideos(value, isManualSearch: true);
-          break; // Success
-        } catch (e) {
-          lastError = e;
-          debugPrint('Online search attempt $attempt failed for "$value": $e');
-          if (attempt < maxAttempts) {
-            await Future.delayed(Duration(seconds: 2 * attempt));
-          }
-        }
+      try {
+        results = await _youtubeService.searchVideos(value, isManualSearch: true);
+      } catch (e) {
+        lastError = e;
+        debugPrint('Online search failed for "$value": $e');
       }
 
       if (!mounted || _query != value) return;

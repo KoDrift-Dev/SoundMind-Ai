@@ -1,21 +1,94 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:flutter/foundation.dart';
+import 'dart:io';
+
 import 'package:dio/dio.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
+
 import '../online/models/online_search_result.dart';
 import '../utils/duration_formatter.dart';
 import 'innertube_search.dart';
 
+/// Custom [YoutubeHttpClient] with tuned socket timeouts, connection pooling,
+/// modern browser headers, and resilience against YouTube's `HEAD` probe on
+/// high-res video streams (e.g., itag 313/137) returning 403 inside
+/// `StreamClient.getManifest()` when audio-only streams are still valid.
+class _ResilientYoutubeHttpClient extends YoutubeHttpClient {
+  static HttpClient _createNativeHttpClient() {
+    final client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 10);
+    client.idleTimeout = const Duration(seconds: 15);
+    client.maxConnectionsPerHost = 6;
+    client.autoUncompress = true;
+    return client;
+  }
+
+  _ResilientYoutubeHttpClient() : super(IOClient(_createNativeHttpClient()));
+
+  static const Map<String, String> _modernHeaders = {
+    'user-agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    'cookie': 'CONSENT=YES+cb',
+    'accept':
+        'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+    'accept-language': 'en-US,en;q=0.9',
+  };
+
+  @override
+  Map<String, String> get headers => _modernHeaders;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final isMediaHeadProbe = request.method.toUpperCase() == 'HEAD' &&
+        request.url.host.contains('googlevideo.com');
+    if (isMediaHeadProbe) {
+      try {
+        final response = await super.send(request).timeout(
+              const Duration(seconds: 6),
+            );
+        // StreamClient.getManifest() probes streams.first.url (often a 4K/1080p
+        // video-only stream like itag 313 or 137) with HEAD and without the
+        // client's User-Agent, throwing 403 for the whole manifest. If HEAD
+        // returns 403, let getManifest() return the manifest so we can pick
+        // audio-only streams and verify them with matching client headers.
+        if (response.statusCode == 403) {
+          await response.stream.drain<void>();
+          return http.StreamedResponse(
+            const Stream<List<int>>.empty(),
+            200,
+            request: request,
+            headers: response.headers,
+          );
+        }
+        return response;
+      } on TimeoutException {
+        return http.StreamedResponse(
+          const Stream<List<int>>.empty(),
+          200,
+          request: request,
+        );
+      }
+    }
+    return super.send(request);
+  }
+}
+
 class YoutubeService {
-  static final YoutubeService instance = YoutubeService();
+  static final YoutubeService instance = YoutubeService._internal();
+  factory YoutubeService() => instance;
 
-  final YoutubeExplode _yt = YoutubeExplode();
+  YoutubeService._internal()
+      : _yt = YoutubeExplode(httpClient: _ResilientYoutubeHttpClient());
 
-  /// Innertube search (primary). The library's HTML search is kept as a
-  /// fallback when Innertube fails — see innertube_search.dart.
+  YoutubeExplode _yt;
+
+  /// Innertube search (primary). `youtube_explode_dart` HTML search is used
+  /// only as a sequential fallback when Innertube fails.
   final InnertubeSearchClient _innertube = InnertubeSearchClient();
 
   VideoSearchList? _browseSearchList;
@@ -25,14 +98,12 @@ class YoutubeService {
   bool _prefsLoaded = false;
 
   Duration get _attemptTimeout => Duration(
-      milliseconds: (_latencyEwmaMs * 3).clamp(10000, 25000).round());
-  Duration get _hedgeDelay => Duration(
-      milliseconds: (_latencyEwmaMs * 1.5).clamp(4000, 12000).round());
+      milliseconds: (_latencyEwmaMs * 2.5).clamp(8000, 15000).round());
 
   void _recordLatency(Stopwatch sw) {
     final ms = sw.elapsedMilliseconds.toDouble();
     if (ms <= 0) return;
-    _latencyEwmaMs = _latencyEwmaMs * 0.7 + ms * 0.3;
+    _latencyEwmaMs = (_latencyEwmaMs * 0.7 + ms * 0.3).clamp(1500, 12000);
     unawaited(_persistNetProfile());
   }
 
@@ -53,17 +124,14 @@ class YoutubeService {
     try {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getDouble('yt_latency_ewma_ms');
-      if (saved != null && saved > 0) _latencyEwmaMs = saved;
+      if (saved != null && saved > 0) {
+        _latencyEwmaMs = saved.clamp(1500, 12000);
+      }
       final winnerIdx = prefs.getInt('yt_winning_client_idx');
       if (winnerIdx != null &&
           winnerIdx >= 0 &&
           winnerIdx < _streamClients.length) {
         _lastWinningClient = _streamClients[winnerIdx];
-      }
-      final cooldownMs = prefs.getInt('yt_bot_cooldown_until_ms');
-      if (cooldownMs != null) {
-        final until = DateTime.fromMillisecondsSinceEpoch(cooldownMs);
-        if (until.isAfter(DateTime.now())) _botCooldownUntil = until;
       }
       final rawCache = prefs.getString('yt_stream_cache_v1');
       if (rawCache != null) {
@@ -71,9 +139,20 @@ class YoutubeService {
         if (decoded is Map) {
           decoded.forEach((id, v) {
             if (v is Map && v['u'] is String && v['t'] is int) {
-              final entry = _CachedStreamUrl(v['u'] as String,
-                  DateTime.fromMillisecondsSinceEpoch(v['t'] as int));
-              if (entry.isValid) _streamCache[id.toString()] = entry;
+              final rawHeaders = v['h'];
+              final Map<String, String> headers = rawHeaders is Map
+                  ? rawHeaders.map(
+                      (k, val) => MapEntry(k.toString(), val.toString()))
+                  : playbackHeaders;
+              final entry = _CachedStreamUrl(
+                v['u'] as String,
+                DateTime.fromMillisecondsSinceEpoch(v['t'] as int),
+                headers,
+              );
+              if (entry.isValid) {
+                _streamCache[id.toString()] = entry;
+                _urlHeaders[entry.url] = headers;
+              }
             }
           });
         }
@@ -97,6 +176,7 @@ class YoutubeService {
 
   int _streamResolving = 0;
   final List<Completer<void>> _streamGateWaiters = [];
+  final Set<CancelToken> _bgCancelTokens = {};
 
   Future<void> _waitForStreamGate() async {
     while (_streamResolving > 0) {
@@ -106,7 +186,20 @@ class YoutubeService {
     }
   }
 
-  void _streamResolveStarted() => _streamResolving++;
+  void _streamResolveStarted() {
+    _streamResolving++;
+    // Immediately cancel any in-flight background feed/browse searches so
+    // playback or download gets full network/VPN bandwidth right away.
+    if (_bgCancelTokens.isNotEmpty) {
+      final tokens = List.of(_bgCancelTokens);
+      _bgCancelTokens.clear();
+      for (final token in tokens) {
+        if (!token.isCancelled) {
+          token.cancel('stream_priority');
+        }
+      }
+    }
+  }
 
   void _streamResolveFinished() {
     if (_streamResolving > 0) _streamResolving--;
@@ -120,7 +213,7 @@ class YoutubeService {
   }
 
   void _noteNetFailure(Object e) {
-    if (e is DioException) {
+    if (e is DioException && e.type != DioExceptionType.cancel) {
       debugPrint(
           'YoutubeService: Dio ${e.type} status=${e.response?.statusCode} ${e.message}');
     }
@@ -148,18 +241,29 @@ class YoutubeService {
     }
   }
 
-  Future<T> _withSearchSlot<T>(Future<T> Function() run,
-      {bool priority = false}) async {
-    await _waitForStreamGate();
+  Future<T> _withSearchSlot<T>(
+    Future<T> Function(CancelToken? cancelToken) run, {
+    bool priority = false,
+  }) async {
+    if (!priority) {
+      await _waitForStreamGate();
+    }
     await _acquireSearchSlot(priority: priority);
-    if (_streamResolving > 0) {
+    if (!priority && _streamResolving > 0) {
       _releaseSearchSlot();
       await _waitForStreamGate();
       await _acquireSearchSlot(priority: priority);
     }
+    final CancelToken? bgToken = priority ? null : CancelToken();
+    if (bgToken != null) {
+      _bgCancelTokens.add(bgToken);
+    }
     try {
-      return await run();
+      return await run(bgToken);
     } finally {
+      if (bgToken != null) {
+        _bgCancelTokens.remove(bgToken);
+      }
       _releaseSearchSlot();
     }
   }
@@ -281,6 +385,27 @@ class YoutubeService {
     'User-Agent': _androidUserAgent,
     'Origin': 'https://www.youtube.com',
   };
+
+  /// Returns the exact HTTP headers matching the [YoutubeApiClient] that
+  /// generated [url], falling back to [playbackHeaders] if unknown.
+  Map<String, String> headersForUrl(String url) {
+    return _urlHeaders[url] ?? playbackHeaders;
+  }
+
+  Map<String, String> _headersForClient(YoutubeApiClient client) {
+    final clientMap = client.payload['context']?['client'];
+    final ua = clientMap is Map ? clientMap['userAgent'] as String? : null;
+    if (ua != null && ua.isNotEmpty) {
+      return {
+        'User-Agent': ua,
+        'Origin': 'https://www.youtube.com',
+      };
+    }
+    return {
+      'User-Agent': _ResilientYoutubeHttpClient._modernHeaders['user-agent']!,
+      'Origin': 'https://www.youtube.com',
+    };
+  }
 
   static const Map<String, String> genreToQuery = {
     'All': 'Pakistani and Indian top hit music songs',
@@ -419,91 +544,60 @@ class YoutubeService {
     return results;
   }
 
+  bool _isCancelledError(Object e) =>
+      e is DioException && e.type == DioExceptionType.cancel;
+
   Future<_SearchOutcome> _fetchFirstPage(
     String query, {
     String? targetGenre,
     bool isManualSearch = false,
   }) {
-    return _withSearchSlot(priority: isManualSearch, () {
-      final completer = Completer<_SearchOutcome>();
+    return _withSearchSlot(priority: isManualSearch, (cancelToken) async {
       final fetchSw = Stopwatch()..start();
-      var settled = 0;
-      var htmlStarted = false;
-      Object? lastError;
-      StackTrace? lastStack;
-      _SearchOutcome? emptyOutcome;
 
-      void settle(_SearchOutcome? outcome, Object? error, StackTrace? stack) {
-        if (completer.isCompleted) return;
-        if (outcome != null && outcome.results.isNotEmpty) {
-          _recordLatency(fetchSw);
-          completer.complete(outcome);
-          return;
+      // 1. Primary: Innertube JSON API (fast, structured, cancellable).
+      try {
+        final page = await _innertube
+            .search(query, cancelToken: cancelToken)
+            .timeout(_attemptTimeout);
+        final mapped = _mapVideos(
+          page.videos,
+          query: query,
+          targetGenre: targetGenre,
+          isManualSearch: isManualSearch,
+        );
+        _recordLatency(fetchSw);
+        return _SearchOutcome(
+          mapped,
+          innertubeToken: page.continuationToken,
+          usedInnertube: true,
+        );
+      } catch (e) {
+        if (_isCancelledError(e) || (!isManualSearch && _streamResolving > 0)) {
+          return const _SearchOutcome([], usedInnertube: true);
         }
-        if (outcome != null) emptyOutcome ??= outcome;
-        if (error != null) {
-          lastError = error;
-          lastStack = stack;
-        }
-        settled++;
-        if (settled >= 2) {
-          if (emptyOutcome != null) {
-            completer.complete(emptyOutcome);
-          } else {
-            completer.completeError(
-                lastError ?? StateError('Search failed'), lastStack);
-          }
-        }
+        _noteNetFailure(e);
+        debugPrint(
+            'YoutubeService: Innertube search failed (${e.runtimeType}), falling back to HTML');
       }
 
-      Future<void> runInnertube() async {
-        try {
-          final page = await _innertube.search(query).timeout(_attemptTimeout);
-          settle(
-              _SearchOutcome(
-                _mapVideos(page.videos,
-                    query: query,
-                    targetGenre: targetGenre,
-                    isManualSearch: isManualSearch),
-                innertubeToken: page.continuationToken,
-                usedInnertube: true,
-              ),
-              null,
-              null);
-        } catch (e, st) {
-          _noteNetFailure(e);
-          debugPrint('YoutubeService: Innertube search failed (${e.runtimeType})');
-          settle(null, e, st);
-        }
+      // 2. Sequential fallback: youtube_explode_dart HTML search (only if not cancelled).
+      if (!isManualSearch && _streamResolving > 0) {
+        return const _SearchOutcome([], usedInnertube: false);
       }
-
-      Future<void> runHtml() async {
-        if (htmlStarted || completer.isCompleted) return;
-        htmlStarted = true;
-        try {
-          final videos =
-              await _yt.search.search(query).timeout(_attemptTimeout);
-          settle(
-              _SearchOutcome(
-                _mapVideos(videos,
-                    query: query,
-                    targetGenre: targetGenre,
-                    isManualSearch: isManualSearch),
-                htmlList: videos,
-                usedInnertube: false,
-              ),
-              null,
-              null);
-        } catch (e, st) {
-          _noteNetFailure(e);
-          debugPrint('YoutubeService: HTML search failed (${e.runtimeType})');
-          settle(null, e, st);
-        }
-      }
-
-      unawaited(runInnertube());
-      Timer(_hedgeDelay, () => unawaited(runHtml()));
-      return completer.future;
+      final videos = await _yt.search.search(query).timeout(_attemptTimeout);
+      final mapped = _mapVideos(
+        videos,
+        query: query,
+        targetGenre: targetGenre,
+        isManualSearch: isManualSearch,
+      );
+      _recordLatency(fetchSw);
+      return _SearchOutcome(
+        mapped,
+        htmlList: videos,
+        usedInnertube: false,
+      );
     });
   }
 
@@ -539,7 +633,9 @@ class YoutubeService {
         final token = _lastSearchInnertubeToken;
         if (token == null || token.isEmpty) return [];
         final page = await _withSearchSlot(
-            () => _innertube.nextPage(token).timeout(_attemptTimeout),
+            (ct) => _innertube
+                .nextPage(token, cancelToken: ct)
+                .timeout(_attemptTimeout),
             priority: true);
         _lastSearchInnertubeToken = page.continuationToken;
         return _mapVideos(
@@ -550,7 +646,7 @@ class YoutubeService {
       }
       if (_lastSearchList == null) return [];
       final nextPage = await _withSearchSlot(
-          () => _lastSearchList!.nextPage().timeout(_attemptTimeout),
+          (_) => _lastSearchList!.nextPage().timeout(_attemptTimeout),
           priority: true);
       if (nextPage == null) return [];
       _lastSearchList = nextPage;
@@ -560,7 +656,8 @@ class YoutubeService {
         isManualSearch: true,
       );
     } catch (e) {
-      debugPrint('YoutubeService loadMoreSearchVideos error (${e.runtimeType}): $e');
+      debugPrint(
+          'YoutubeService loadMoreSearchVideos error (${e.runtimeType}): $e');
       return [];
     }
   }
@@ -586,8 +683,9 @@ class YoutubeService {
     final knownToken = _pageTokens[tokenKey]?[page];
     if (knownToken != null && knownToken.isNotEmpty) {
       try {
-        final result = await _withSearchSlot(
-            () => _innertube.nextPage(knownToken).timeout(_attemptTimeout));
+        final result = await _withSearchSlot((ct) => _innertube
+            .nextPage(knownToken, cancelToken: ct)
+            .timeout(_attemptTimeout));
         if (result.continuationToken != null) {
           (_pageTokens[tokenKey] ??= {})[page + 1] =
               result.continuationToken!;
@@ -596,6 +694,7 @@ class YoutubeService {
             query: query, targetGenre: targetGenre);
         if (mapped.isNotEmpty) return mapped;
       } catch (e) {
+        if (_isCancelledError(e)) return [];
         debugPrint(
             'YoutubeService: cached-token page fetch failed (${e.runtimeType}), re-walking');
         _pageTokens.remove(tokenKey);
@@ -604,6 +703,7 @@ class YoutubeService {
 
     try {
       final outcome = await _fetchFirstPage(query, targetGenre: targetGenre);
+      if (outcome.results.isEmpty) return [];
       var token = outcome.innertubeToken;
       if (token != null) (_pageTokens[tokenKey] ??= {})[2] = token;
       if (!outcome.usedInnertube) {
@@ -612,19 +712,20 @@ class YoutubeService {
         var step = 1;
         while (step < page && list != null) {
           final next = await _withSearchSlot(
-              () => list!.nextPage().timeout(_attemptTimeout));
+              (_) => list!.nextPage().timeout(_attemptTimeout));
           if (next == null) break;
           list = next;
           mapped = _mapVideos(list, query: query, targetGenre: targetGenre);
           step++;
         }
-        if (mapped.isNotEmpty) return mapped;
+        return mapped;
       } else {
         var mapped = outcome.results;
         var step = 1;
         while (step < page && token != null && token.isNotEmpty) {
-          final current = await _withSearchSlot(
-              () => _innertube.nextPage(token!).timeout(_attemptTimeout));
+          final current = await _withSearchSlot((ct) => _innertube
+              .nextPage(token!, cancelToken: ct)
+              .timeout(_attemptTimeout));
           token = current.continuationToken;
           if (token != null) {
             (_pageTokens[tokenKey] ??= {})[step + 2] = token;
@@ -633,9 +734,8 @@ class YoutubeService {
               query: query, targetGenre: targetGenre);
           step++;
         }
-        if (mapped.isNotEmpty) return mapped;
+        return mapped;
       }
-      return await searchVideos(query, targetGenre: targetGenre);
     } catch (e) {
       debugPrint('YoutubeService paged search error (${e.runtimeType}): $e');
       return [];
@@ -652,8 +752,11 @@ class YoutubeService {
 
     if (videoId.isNotEmpty) {
       try {
-        final video = await _yt.videos.get(videoId).timeout(const Duration(seconds: 15));
-        final related = await _yt.videos.getRelatedVideos(video).timeout(const Duration(seconds: 15));
+        final video =
+            await _yt.videos.get(videoId).timeout(const Duration(seconds: 12));
+        final related = await _yt.videos
+            .getRelatedVideos(video)
+            .timeout(const Duration(seconds: 12));
         if (related != null) {
           final mapped = _mapVideos(related);
           for (final item in mapped) {
@@ -665,7 +768,8 @@ class YoutubeService {
           }
         }
       } catch (e) {
-        debugPrint('YoutubeService: getRelatedVideos failed ($e), falling back to search');
+        debugPrint(
+            'YoutubeService: getRelatedVideos failed ($e), falling back to search');
       }
     }
 
@@ -673,7 +777,8 @@ class YoutubeService {
       try {
         final cleanArtist = artist.replaceAll(RegExp(r'[^\w\s]'), ' ').trim();
         final cleanTitle = title.replaceAll(RegExp(r'[^\w\s]'), ' ').trim();
-        final query = cleanArtist.isNotEmpty && !cleanArtist.toLowerCase().contains('unknown')
+        final query = cleanArtist.isNotEmpty &&
+                !cleanArtist.toLowerCase().contains('unknown')
             ? '$cleanArtist songs'
             : '$cleanTitle music';
         final searchResults = await searchVideos(query);
@@ -698,7 +803,7 @@ class YoutubeService {
     try {
       final suggestions = await _yt.search
           .getQuerySuggestions(clean)
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 8));
       return suggestions.toList();
     } catch (_) {
       return [];
@@ -742,7 +847,9 @@ class YoutubeService {
         final token = _browseInnertubeToken;
         if (token == null || token.isEmpty) return [];
         final page = await _withSearchSlot(
-            () => _innertube.nextPage(token).timeout(_attemptTimeout),
+            (ct) => _innertube
+                .nextPage(token, cancelToken: ct)
+                .timeout(_attemptTimeout),
             priority: true);
         _browseInnertubeToken = page.continuationToken;
         return _mapVideos(page.videos,
@@ -750,41 +857,62 @@ class YoutubeService {
       }
       if (_browseSearchList == null) return [];
       final nextPage = await _withSearchSlot(
-          () => _browseSearchList!.nextPage().timeout(_attemptTimeout),
+          (_) => _browseSearchList!.nextPage().timeout(_attemptTimeout),
           priority: true);
       if (nextPage == null) return [];
       _browseSearchList = nextPage;
-      return _mapVideos(_browseSearchList!, query: _lastBrowseQuery, targetGenre: _lastBrowseGenre);
+      return _mapVideos(_browseSearchList!,
+          query: _lastBrowseQuery, targetGenre: _lastBrowseGenre);
     } catch (e) {
       debugPrint('YoutubeService loadMoreBrowse error (${e.runtimeType}): $e');
       return [];
     }
   }
 
+  // ---- Stream resolution layer --------------------------------------------
   final Map<String, _CachedStreamUrl> _streamCache = {};
+  final Map<String, Map<String, String>> _urlHeaders = {};
   final Map<String, Future<String?>> _streamInFlight = {};
 
   static List<YoutubeApiClient> get _streamClients => [
-        YoutubeApiClient.ios,
         YoutubeApiClient.androidVr,
         YoutubeApiClient.androidSdkless,
+        YoutubeApiClient.ios,
+        YoutubeApiClient.tv,
       ];
 
   YoutubeApiClient? _lastWinningClient;
 
-  static const Duration _minManifestGap = Duration(milliseconds: 2500);
-  static const Duration _botCooldown = Duration(seconds: 90);
+  static const Duration _minManifestGap = Duration(milliseconds: 800);
+  static const Duration _botCooldown = Duration(seconds: 30);
   DateTime? _lastManifestAt;
   DateTime? _botCooldownUntil;
   Future<void> _paceChain = Future.value();
 
   String? lastStreamFailureMessage;
+  bool lastStreamFailureIsNetwork = false;
 
   bool get inBotCooldown => _inBotCooldown;
 
   bool get _inBotCooldown =>
       _botCooldownUntil != null &&
       DateTime.now().isBefore(_botCooldownUntil!);
+
+  /// Clears cooldowns, stream caches, and resets HTTP connection pools.
+  /// Call when switching networks/VPNs or when the user manually retries.
+  void resetNetworkState() {
+    _botCooldownUntil = null;
+    lastStreamFailureMessage = null;
+    lastStreamFailureIsNetwork = false;
+    _latencyEwmaMs = 4000;
+    _streamCache.clear();
+    _urlHeaders.clear();
+    _innertube.resetConnections();
+    try {
+      _yt.close();
+    } catch (_) {}
+    _yt = YoutubeExplode(httpClient: _ResilientYoutubeHttpClient());
+  }
 
   Future<void> _paceManifestRequest() {
     final prev = _paceChain;
@@ -806,94 +934,111 @@ class YoutubeService {
     return t.contains('not a bot') ||
         t.contains('sign in to confirm') ||
         t.contains('403') ||
-        e is VideoUnplayableException ||
-        e is VideoUnavailableException;
+        e is RequestLimitExceededException;
   }
 
-  Future<(StreamManifest?, bool)> _manifestWithClients(
-      String videoId, List<YoutubeApiClient> clients,
-      {Duration timeout = const Duration(seconds: 20),
-      bool requireWatchPage = false}) async {
+  bool _looksLikeNetworkError(Object e) {
+    return e is TimeoutException ||
+        e is SocketException ||
+        e is HttpException ||
+        (e is DioException && e.type != DioExceptionType.cancel);
+  }
+
+  Future<(StreamManifest?, bool, bool)> _manifestWithClient(
+    String videoId,
+    YoutubeApiClient client, {
+    Duration timeout = const Duration(seconds: 12),
+    bool requireWatchPage = false,
+  }) async {
     await _paceManifestRequest();
     try {
       final manifest = await _yt.videos.streamsClient
-          .getManifest(videoId,
-              ytClients: clients, requireWatchPage: requireWatchPage)
+          .getManifest(
+            videoId,
+            ytClients: [client],
+            requireWatchPage: requireWatchPage,
+          )
           .timeout(timeout);
       if (manifest.audioOnly.isEmpty && manifest.muxed.isEmpty) {
-        return (null, false);
+        return (null, false, false);
       }
-      return (manifest, false);
+      return (manifest, false, false);
     } catch (e) {
       final reason = e.toString().replaceAll('\n', ' ');
       debugPrint(
-          'YoutubeService: manifest clients=${clients.map((c) => c.toString()).join(',')} failed for $videoId wp=$requireWatchPage (${e.runtimeType}): ${reason.length > 160 ? reason.substring(0, 160) : reason}');
-      return (null, _looksLikeBotCheck(e));
+          'YoutubeService: manifest client=${client.payload['context']?['client']?['clientName']} failed for $videoId wp=$requireWatchPage (${e.runtimeType}): ${reason.length > 160 ? reason.substring(0, 160) : reason}');
+      return (null, _looksLikeBotCheck(e), _looksLikeNetworkError(e));
     }
   }
 
-  Future<StreamManifest?> _fetchManifestFast(String videoId) async {
+  Future<(StreamManifest?, YoutubeApiClient?)> _fetchManifestWithClient(
+      String videoId) async {
     await _ensureNetProfileLoaded();
     if (_inBotCooldown) {
       final secs = _botCooldownUntil!.difference(DateTime.now()).inSeconds;
       lastStreamFailureMessage =
-          'YouTube is rate-limiting this connection. Please wait about ${secs}s and try again, or switch network.';
-      return null;
+          'YouTube is rate-limiting this connection. Wait ${secs}s or tap Retry to reset.';
+      lastStreamFailureIsNetwork = true;
+      return (null, null);
     }
 
     final sw = Stopwatch()..start();
-    final primary = _lastWinningClient ?? YoutubeApiClient.ios;
+    final primary = _lastWinningClient ?? YoutubeApiClient.androidVr;
 
-    // Pass 1: Fast single client without watch page (20s timeout)
-    final (first, firstBot) = await _manifestWithClients(
+    // Pass 1: Fast single client without watch page
+    final (first, firstBot, firstNet) = await _manifestWithClient(
       videoId,
-      [primary],
-      timeout: const Duration(seconds: 20),
+      primary,
+      timeout: const Duration(seconds: 12),
       requireWatchPage: false,
     );
     if (first != null) {
       _lastWinningClient = primary;
       lastStreamFailureMessage = null;
+      lastStreamFailureIsNetwork = false;
       _recordLatency(sw);
       unawaited(_persistNetProfile());
-      return first;
+      return (first, primary);
     }
 
-    // Pass 2: Try remaining clients WITH watch page — even if Pass 1 timed out.
+    // Pass 2: Try remaining clients one-by-one, stopping on first success
+    var sawBot = firstBot;
+    var sawNet = firstNet;
     final fallbackClients = _streamClients.where((c) => c != primary).toList();
-    final (second, secondBot) = await _manifestWithClients(
-      videoId,
-      fallbackClients,
-      timeout: const Duration(seconds: 25),
-      requireWatchPage: true,
-    );
-    if (second != null) {
-      lastStreamFailureMessage = null;
-      _recordLatency(sw);
-      return second;
+    for (final client in fallbackClients) {
+      final (manifest, bot, net) = await _manifestWithClient(
+        videoId,
+        client,
+        timeout: const Duration(seconds: 14),
+        requireWatchPage: true,
+      );
+      sawBot = sawBot || bot;
+      sawNet = sawNet || net;
+      if (manifest != null) {
+        _lastWinningClient = client;
+        lastStreamFailureMessage = null;
+        lastStreamFailureIsNetwork = false;
+        _recordLatency(sw);
+        unawaited(_persistNetProfile());
+        return (manifest, client);
+      }
     }
 
-    if (firstBot && secondBot) {
+    if (sawBot && !sawNet) {
       _botCooldownUntil = DateTime.now().add(_botCooldown);
-      unawaited(_persistBotCooldown());
       lastStreamFailureMessage =
-          'YouTube is rate-limiting this connection right now. Wait a minute and try again.';
+          'YouTube is temporarily blocking this connection. Try switching VPN or tap Retry.';
+      lastStreamFailureIsNetwork = true;
+    } else if (sawNet) {
+      lastStreamFailureMessage =
+          'Connection timed out while loading stream. Check your network/VPN and retry.';
+      lastStreamFailureIsNetwork = true;
     } else {
       lastStreamFailureMessage =
-          'Could not load this stream. Check your connection and try again.';
+          'This track is unavailable on YouTube.';
+      lastStreamFailureIsNetwork = false;
     }
-    return null;
-  }
-
-  Future<void> _persistBotCooldown() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final until = _botCooldownUntil;
-      if (until != null) {
-        await prefs.setInt(
-            'yt_bot_cooldown_until_ms', until.millisecondsSinceEpoch);
-      }
-    } catch (_) {}
+    return (null, null);
   }
 
   String? _pickStreamUrl(StreamManifest manifest) {
@@ -925,6 +1070,7 @@ class YoutubeService {
   Future<String?> getAudioStreamUrl(String videoId) {
     final cached = _streamCache[videoId];
     if (cached != null && cached.isValid) {
+      _urlHeaders[cached.url] = cached.headers;
       return Future.value(cached.url);
     }
     return _streamInFlight.putIfAbsent(videoId, () async {
@@ -932,21 +1078,24 @@ class YoutubeService {
       _streamResolveStarted();
       final sw = Stopwatch()..start();
       try {
-        final manifest = await _fetchManifestFast(videoId);
+        final (manifest, client) = await _fetchManifestWithClient(videoId);
         final url = manifest == null ? null : _pickStreamUrl(manifest);
-        if (url != null && url.isNotEmpty) {
-          _streamCache[videoId] = _CachedStreamUrl(url, DateTime.now());
+        if (url != null && url.isNotEmpty && client != null) {
+          final headers = _headersForClient(client);
+          _urlHeaders[url] = headers;
+          _streamCache[videoId] = _CachedStreamUrl(url, DateTime.now(), headers);
           unawaited(_persistStreamCache());
           debugPrint(
               'YoutubeService: $videoId stream resolved in ${sw.elapsedMilliseconds}ms');
           return url;
         }
         debugPrint(
-            'YoutubeService: $videoId stream failed after ${sw.elapsedMilliseconds}ms (all clients)');
+            'YoutubeService: $videoId stream failed after ${sw.elapsedMilliseconds}ms');
         return null;
       } catch (e, stack) {
         FirebaseCrashlytics.instance.recordError(e, stack, fatal: false);
-        debugPrint('YoutubeService: $videoId stream error (${e.runtimeType}): $e');
+        debugPrint(
+            'YoutubeService: $videoId stream error (${e.runtimeType}): $e');
         return null;
       } finally {
         _streamResolveFinished();
@@ -956,31 +1105,45 @@ class YoutubeService {
   }
 
   Future<List<MuxedStreamInfo>> getAvailableQualities(String videoId) async {
+    _streamResolveStarted();
     try {
-      final manifest = await _fetchManifestFast(videoId);
+      final (manifest, client) = await _fetchManifestWithClient(videoId);
       if (manifest == null) return [];
+      final headers = client != null ? _headersForClient(client) : playbackHeaders;
+      for (final s in manifest.muxed) {
+        _urlHeaders[s.url.toString()] = headers;
+      }
       return manifest.muxed.toList()
         ..sort((a, b) => a.bitrate.compareTo(b.bitrate));
     } catch (e) {
-      debugPrint('YoutubeService getAvailableQualities error (${e.runtimeType}): $e');
+      debugPrint(
+          'YoutubeService getAvailableQualities error (${e.runtimeType}): $e');
       return [];
+    } finally {
+      _streamResolveFinished();
     }
   }
 
   Future<MuxedStreamInfo?> getFreshStreamForQuality(
       String videoId, int itag) async {
+    _streamResolveStarted();
     try {
-      final manifest = await _fetchManifestFast(videoId);
+      final (manifest, client) = await _fetchManifestWithClient(videoId);
       if (manifest == null || manifest.muxed.isEmpty) return null;
+      final headers = client != null ? _headersForClient(client) : playbackHeaders;
       for (final s in manifest.muxed) {
+        _urlHeaders[s.url.toString()] = headers;
         if (s.tag == itag) return s;
       }
       final sorted = manifest.muxed.toList()
         ..sort((a, b) => b.bitrate.compareTo(a.bitrate));
       return sorted.first;
     } catch (e) {
-      debugPrint('YoutubeService getFreshStreamForQuality error (${e.runtimeType}): $e');
+      debugPrint(
+          'YoutubeService getFreshStreamForQuality error (${e.runtimeType}): $e');
       return null;
+    } finally {
+      _streamResolveFinished();
     }
   }
 
@@ -998,6 +1161,7 @@ class YoutubeService {
               e.key: {
                 'u': e.value.url,
                 't': e.value.timestamp.millisecondsSinceEpoch,
+                'h': e.value.headers,
               }
           }));
     } catch (_) {}
@@ -1005,8 +1169,12 @@ class YoutubeService {
 
   void clearStreamCache() {
     _streamCache.clear();
+    _urlHeaders.clear();
   }
 
+  /// Safe no-op on the shared singleton so screen-level `dispose()` calls
+  /// do not close the global HTTP/YoutubeExplode clients used by playback
+  /// and downloads.
   void dispose() {
     _browseSearchList = null;
     _lastBrowseQuery = null;
@@ -1017,19 +1185,15 @@ class YoutubeService {
     _lastSearchQuery = null;
     _lastSearchInnertubeToken = null;
     _lastSearchUsedInnertube = false;
-    _streamCache.clear();
-    _searchCache.clear();
-    _pageTokens.clear();
-    _diskCacheSaveTimer?.cancel();
-    _yt.close();
   }
 }
 
 class _CachedStreamUrl {
   final String url;
   final DateTime timestamp;
+  final Map<String, String> headers;
 
-  const _CachedStreamUrl(this.url, this.timestamp);
+  const _CachedStreamUrl(this.url, this.timestamp, this.headers);
 
   /// YouTube stream URLs are valid for ~6 hours; cached entries are fresh for 3 hours.
   bool get isValid => DateTime.now().difference(timestamp).inHours < 3;

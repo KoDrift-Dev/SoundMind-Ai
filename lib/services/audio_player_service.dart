@@ -876,14 +876,33 @@ class AudioPlayerService extends ChangeNotifier {
   }
 
   Future<void> _recoverFromLoadFailure(int failedIndex) async {
-    if (_playlistSource == null) return;
-    for (int i = failedIndex + 1; i < currentPlaylist.length; i++) {
-      try {
-        await player.seek(Duration.zero, index: i);
-        await player.play();
+    if (failedIndex >= 0 && failedIndex < currentPlaylist.length) {
+      final failedTrack = currentPlaylist[failedIndex];
+      final isOnline = failedTrack.onlineId != null ||
+          (failedTrack.filePath != null &&
+              failedTrack.filePath!.startsWith('http'));
+      if (isOnline && currentPlaylist.length == 1) {
+        failedTrack.isResolving = false;
+        failedTrack.resolutionError =
+            'Stream failed to play (403 or network error). Tap Retry.';
+        notifyListeners();
         return;
+      }
+    }
+    if (_playlistSource == null) return;
+    // Try at most one next track to avoid cascading 403/timeout loops across
+    // the entire queue.
+    final nextIdx = failedIndex + 1;
+    if (nextIdx < currentPlaylist.length) {
+      try {
+        await player.seek(Duration.zero, index: nextIdx);
+        await player.play();
       } catch (_) {
-        continue;
+        if (failedIndex >= 0 && failedIndex < currentPlaylist.length) {
+          currentPlaylist[failedIndex].resolutionError =
+              'Unable to play stream.';
+          notifyListeners();
+        }
       }
     }
   }
@@ -894,15 +913,15 @@ class AudioPlayerService extends ChangeNotifier {
         ? Uri.parse(track.filePath!)
         : Uri.file(track.filePath ?? '');
 
-    // Online (YouTube-sourced) tracks MUST send the same headers used when
-    // the stream URL was fetched from YoutubeService, or YouTube's CDN
-    // rejects the playback request with 403 — headers being logged
-    // elsewhere for debugging was never enough; they have to be attached
-    // to the AudioSource itself, which is what was missing before.
+    // Online (YouTube-sourced) tracks MUST send the exact headers (especially
+    // User-Agent) matching the YoutubeApiClient that generated the stream URL,
+    // or YouTube's CDN rejects the playback request with 403.
     return AudioSource.uri(
       uri,
       tag: track,
-      headers: isOnline ? YoutubeService.playbackHeaders : null,
+      headers: isOnline
+          ? YoutubeService.instance.headersForUrl(track.filePath!)
+          : null,
     );
   }
 

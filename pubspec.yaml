@@ -27,6 +27,7 @@ dependencies:
   path_provider: ^2.1.5
   speech_to_text: ^7.0.0
   youtube_explode_dart: ^3.1.0
+  http: ^1.6.0
   dio: ^5.11.1
   ffmpeg_kit_flutter_new: ^4.6.2
   firebase_core: ^4.14.0

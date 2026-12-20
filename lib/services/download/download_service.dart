@@ -39,7 +39,7 @@ class DownloadService {
     ),
   );
 
-  final YoutubeService _youtubeService = YoutubeService();
+  final YoutubeService _youtubeService = YoutubeService.instance;
 
   final Map<String, DownloadTask> _tasks = {};
   final Map<String, CancelToken> _cancelTokens = {};
@@ -572,10 +572,11 @@ class DownloadService {
         throw Exception('Stream URL unavailable. Video may be restricted.');
       }
 
-      // 3. Prepare headers for Range request
+      // 3. Prepare headers matching the client that generated currentUrl
+      final streamHeaders = _youtubeService.headersForUrl(currentUrl);
       final options = Options(
         headers: {
-          ..._playbackHeaders,
+          ...streamHeaders,
           if (startByte > 0) 'Range': 'bytes=$startByte-',
         },
         responseType: ResponseType.stream,
@@ -677,11 +678,11 @@ class DownloadService {
         task.streamUrl = null;
       }
 
-      if (retryCount < 3) {
+      if (retryCount < 2 && !_youtubeService.inBotCooldown) {
         _retryCounts[task.videoId] = retryCount + 1;
-        final backoffSecs = [2, 5, 10][retryCount];
+        final backoffSecs = [2, 5][retryCount];
         debugPrint(
-          'DownloadService: Transient error ($e). Retrying in ${backoffSecs}s (attempt ${retryCount + 1}/3)...',
+          'DownloadService: Transient error ($e). Retrying in ${backoffSecs}s (attempt ${retryCount + 1}/2)...',
         );
 
         await Future.delayed(Duration(seconds: backoffSecs));
@@ -995,6 +996,5 @@ class DownloadService {
     _taskUpdateController.close();
     _allTasksController.close();
     _dio.close();
-    _youtubeService.dispose();
   }
 }
