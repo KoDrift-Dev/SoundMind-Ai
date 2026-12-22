@@ -1216,6 +1216,19 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                   final safeLength = math.min(service.currentPlaylist.length, sequenceLength);
                   final playlist = service.currentPlaylist.take(safeLength).toList();
                   final activeIndex = snapshot.data?.currentIndex ?? -1;
+                  // Unique key per queue OCCURRENCE: the same song can
+                  // legitimately appear twice in the queue, and
+                  // ReorderableListView requires a unique key on the
+                  // TOP-LEVEL item widget (it was on the inner ListTile,
+                  // which throws the red key error).
+                  final queueKeys = <String>[];
+                  final seenCounts = <String, int>{};
+                  for (final t in playlist) {
+                    final base = t.onlineId ?? t.id?.toString() ?? t.filePath ?? '${t.title}|${t.artist}';
+                    final occurrence = seenCounts[base] ?? 0;
+                    seenCounts[base] = occurrence + 1;
+                    queueKeys.add('queue_${base}_$occurrence');
+                  }
           
                   if (playlist.isEmpty) {
                     return Padding(
@@ -1279,9 +1292,9 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                             final track = playlist[index];
                             final isPlaying = index == activeIndex;
                             return Material(
+                              key: ValueKey(queueKeys[index]),
                               type: MaterialType.transparency,
                               child: ListTile(
-                              key: ValueKey('${track.onlineId ?? track.id ?? track.title}_$index'),
                               contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
                               selected: isPlaying,
                               selectedTileColor: accentColor.withValues(alpha: 0.1),

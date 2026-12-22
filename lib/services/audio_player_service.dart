@@ -11,6 +11,7 @@ import '../repositories/audio_repository.dart';
 import 'equalizer_service.dart';
 import 'youtube_service.dart';
 import 'local_stream_proxy.dart';
+import 'queue_mix.dart';
 import 'taste_profile_service.dart';
 
 /// Supported Audio Boost levels, shown to the user as percentages.
@@ -382,7 +383,19 @@ class AudioPlayerService extends ChangeNotifier {
       // the queue shows auto-next right away, then resolve streams
       // paced in the background (2s apart, no burst). A placeholder
       // reached before resolution is handled by load-failure recovery.
-      final toQueue = unqueuedCandidates.take(3).toList();
+      // Mix artists: never queue a run of the same singer. Avoid the
+      // seed/current singer and whoever is already last in the queue
+      // when the candidate pool offers alternatives.
+      final toQueue = pickDiverseArtists(
+        unqueuedCandidates,
+        artistOf: (c) => c.artist,
+        count: 3,
+        avoidArtists: {
+          seedArtist,
+          if (currentTrack != null) currentTrack!.artist,
+          if (currentPlaylist.isNotEmpty) currentPlaylist.last.artist,
+        },
+      );
       final placeholders = <Track>[];
       for (final candidate in toQueue) {
         if (!_isAutoNextEnabled) break;
@@ -875,6 +888,10 @@ class AudioPlayerService extends ChangeNotifier {
     _resolvingTrackIndex = null;
     _playlistSource = null;
     hasUserStartedPlayback = false;
+    // Notify NOW, before the async teardown: currentTrack is already
+    // null, so mini-player/bubble unmount in this frame instead of
+    // reappearing while player.stop() is still in flight.
+    notifyListeners();
     try {
       await player.stop();
       // Detach source so currentIndex becomes null → currentTrack == null

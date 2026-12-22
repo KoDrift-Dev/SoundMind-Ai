@@ -787,7 +787,7 @@ class YoutubeService {
             if (!seenIds.contains(item.id)) {
               seenIds.add(item.id);
               results.add(item);
-              if (results.length >= 8) break;
+              if (results.length >= 20) break;
             }
           }
         }
@@ -799,18 +799,18 @@ class YoutubeService {
 
     if (results.length < 5) {
       try {
-        final cleanArtist = artist.replaceAll(RegExp(r'[^\w\s]'), ' ').trim();
         final cleanTitle = title.replaceAll(RegExp(r'[^\w\s]'), ' ').trim();
-        final query = cleanArtist.isNotEmpty &&
-                !cleanArtist.toLowerCase().contains('unknown')
-            ? '$cleanArtist songs'
-            : '$cleanTitle music';
+        // NOT '$cleanArtist songs' — that filled the queue with one
+        // singer. A similar/mix query returns varied artists.
+        final query = cleanTitle.isNotEmpty
+            ? '$cleanTitle similar songs mix'
+            : 'latest Bollywood Pakistani songs mix';
         final searchResults = await searchVideos(query);
         for (final item in searchResults) {
           if (!seenIds.contains(item.id)) {
             seenIds.add(item.id);
             results.add(item);
-            if (results.length >= 8) break;
+            if (results.length >= 20) break;
           }
         }
       } catch (e) {

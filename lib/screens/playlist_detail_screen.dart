@@ -298,8 +298,15 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
                         onReorderItem: _onReorder,
                         itemBuilder: (context, index) {
                           final track = _tracks[index];
+                          // Same track can be in a playlist twice: key
+                          // must be unique per occurrence, not per id.
+                          final baseKey = track.id?.toString() ?? track.filePath ?? track.title;
+                          final occurrence = _tracks
+                              .take(index)
+                              .where((t) => (t.id?.toString() ?? t.filePath ?? t.title) == baseKey)
+                              .length;
                           return ListTile(
-                            key: ValueKey(track.id ?? track.filePath ?? '$index'),
+                            key: ValueKey('playlist_${baseKey}_$occurrence'),
                             contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                             leading: TrackArtwork(
                               track: track,

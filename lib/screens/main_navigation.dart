@@ -54,6 +54,47 @@ class MainNavigationState extends State<MainNavigation>
   late bool _isThemeOne;
   bool _isMiniPlayerFloating = false;
 
+  /// True after the user explicitly stops playback (bubble dropped on
+  /// the cross, or mini-bar ✕). While true, NEITHER the bubble NOR
+  /// the mini bar is shown — previously bubble-dismiss only flipped
+  /// [_isMiniPlayerFloating] off, so the mini bar instantly
+  /// reappeared, and closing that left a blank-looking screen.
+  /// Cleared when a different track starts playing.
+  bool _playbackDismissed = false;
+  String? _dismissedTrackKey;
+
+  static String _trackKey(Track t) =>
+      t.onlineId ?? t.id?.toString() ?? t.filePath ?? t.title;
+
+  void _dismissPlaybackUi() {
+    final track = AudioPlayerService.instance.currentTrack;
+    setState(() {
+      _dismissedTrackKey = track == null ? null : _trackKey(track);
+      _playbackDismissed = true;
+      _isMiniPlayerFloating = false;
+      // Never leave the user staring at the (now empty) player tab.
+      if (_currentIndex == AppNavigation.playerTab) {
+        _currentIndex = _previousIndex == AppNavigation.playerTab
+            ? AppNavigation.homeTab
+            : _previousIndex;
+      }
+    });
+  }
+
+  void _onPlayerServiceChanged() {
+    if (!_playbackDismissed || !mounted) return;
+    final service = AudioPlayerService.instance;
+    final track = service.currentTrack;
+    if (service.hasUserStartedPlayback &&
+        track != null &&
+        _trackKey(track) != _dismissedTrackKey) {
+      setState(() {
+        _playbackDismissed = false;
+        _dismissedTrackKey = null;
+      });
+    }
+  }
+
   List<Track> _deviceLibrary = [];
   String? _libraryCategory;
 
@@ -65,6 +106,7 @@ class MainNavigationState extends State<MainNavigation>
     _isThemeOne = UserPreferencesService.instance.isThemeOne;
     UserPreferencesService.instance.addListener(_onPreferencesChanged);
     AudioRepository.instance.addListener(_loadAudioLibrary);
+    AudioPlayerService.instance.addListener(_onPlayerServiceChanged);
     // Non-blocking background library scan
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadAudioLibrary();
@@ -76,6 +118,7 @@ class MainNavigationState extends State<MainNavigation>
     if (instance == this) instance = null;
     UserPreferencesService.instance.removeListener(_onPreferencesChanged);
     AudioRepository.instance.removeListener(_loadAudioLibrary);
+    AudioPlayerService.instance.removeListener(_onPlayerServiceChanged);
     super.dispose();
   }
 
@@ -105,6 +148,8 @@ class MainNavigationState extends State<MainNavigation>
     AudioPlayerService.instance.loadPlaylist(playlist, index);
     setState(() {
       _isMiniPlayerFloating = false;
+      _playbackDismissed = false;
+      _dismissedTrackKey = null;
       if (_currentIndex != AppNavigation.playerTab) {
         _previousIndex = _currentIndex;
       }
@@ -217,7 +262,7 @@ class MainNavigationState extends State<MainNavigation>
             ),
 
             // Floating Circle Bubble when mini player is collapsed
-            if (_isMiniPlayerFloating && _currentIndex != AppNavigation.playerTab)
+            if (_isMiniPlayerFloating && !_playbackDismissed && _currentIndex != AppNavigation.playerTab)
               FloatingMusicBubble(
                 accentColor: accentColor,
                 onOpenPlayer: () {
@@ -226,14 +271,13 @@ class MainNavigationState extends State<MainNavigation>
                     _currentIndex = AppNavigation.playerTab;
                   });
                 },
-                onDismiss: () {
-                  setState(() {
-                    _isMiniPlayerFloating = false;
-                  });
-                },
+                // Cross-drop = stop: hide bubble AND mini bar.
+                onDismiss: _dismissPlaybackUi,
                 onRestoreMiniPlayer: () {
                   setState(() {
                     _isMiniPlayerFloating = false;
+                    _playbackDismissed = false;
+                    _dismissedTrackKey = null;
                   });
                 },
               ),
@@ -245,7 +289,7 @@ class MainNavigationState extends State<MainNavigation>
             mainAxisSize: MainAxisSize.min,
             children: [
               // Mini player above nav (hidden when in floating mode)
-              if (_currentIndex != AppNavigation.playerTab && !_isMiniPlayerFloating)
+              if (_currentIndex != AppNavigation.playerTab && !_isMiniPlayerFloating && !_playbackDismissed)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: MiniPlayer(
@@ -259,8 +303,11 @@ class MainNavigationState extends State<MainNavigation>
                     onConvertToFloating: () {
                       setState(() {
                         _isMiniPlayerFloating = true;
+                        _playbackDismissed = false;
+                        _dismissedTrackKey = null;
                       });
                     },
+                    onDismiss: _dismissPlaybackUi,
                   ),
                 ),
 

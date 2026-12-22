@@ -27,11 +27,18 @@ class MiniPlayer extends StatefulWidget {
     required this.accentColor,
     required this.onTap,
     this.onConvertToFloating,
+    this.onDismiss,
   });
 
   final Color accentColor;
   final VoidCallback onTap;
   final VoidCallback? onConvertToFloating;
+
+  /// Called after the close (✕) teardown so the parent can keep BOTH
+  /// the mini bar and the floating bubble hidden. Without this the
+  /// bubble-dismiss path flipped floating off and the mini bar
+  /// reappeared, then closing it left a blank-looking screen.
+  final VoidCallback? onDismiss;
 
   @override
   State<MiniPlayer> createState() => _MiniPlayerState();
@@ -52,8 +59,13 @@ class _MiniPlayerState extends State<MiniPlayer> with TickerProviderStateMixin {
   /// Cleared automatically when a brand-new track starts playing.
   bool _dismissed = false;
 
-  /// The last track ID we saw as "current" so we can detect a new track starting.
-  int? _lastSeenTrackId;
+  /// Identity of the last track we saw as "current" (onlineId for
+  /// online tracks — their local id is null, which made every online
+  /// track look like the same one and kept the bar hidden forever).
+  String? _lastSeenTrackKey;
+
+  static String _trackKey(Track t) =>
+      t.onlineId ?? t.id?.toString() ?? t.filePath ?? t.title;
 
   @override
   void initState() {
@@ -89,11 +101,14 @@ class _MiniPlayerState extends State<MiniPlayer> with TickerProviderStateMixin {
   }
 
   /// Smoothly animates the player off-screen, converts to floating bubble or stops audio, and unmounts.
-  Future<void> _triggerDismiss({required Offset targetOffset}) async {
+  Future<void> _triggerDismiss({
+    required Offset targetOffset,
+    bool convertToFloating = true,
+  }) async {
     if (_isDismissing || _dismissed) return;
     setState(() => _isDismissing = true);
 
-    if (widget.onConvertToFloating != null) {
+    if (convertToFloating && widget.onConvertToFloating != null) {
       _dismissAnimation = Tween<Offset>(
         begin: _dragOffset,
         end: targetOffset,
@@ -109,7 +124,7 @@ class _MiniPlayerState extends State<MiniPlayer> with TickerProviderStateMixin {
           _dragOffset = Offset.zero;
           _isDismissing = false;
           _cachedTrack = null;
-          _lastSeenTrackId = null;
+          _lastSeenTrackKey = null;
           _dismissed = true;
         });
         _dismissController.reset();
@@ -137,17 +152,25 @@ class _MiniPlayerState extends State<MiniPlayer> with TickerProviderStateMixin {
         _isDismissing = false;
         // Permanently clear the cached track so the widget stays hidden
         _cachedTrack = null;
-        _lastSeenTrackId = null;
+        _lastSeenTrackKey = null;
         _dismissed = true;
       });
       _dismissController.reset();
     }
+    // Parent hides mini bar AND bubble; content screen stays as-is.
+    widget.onDismiss?.call();
   }
 
   /// Handles tap on the subtle top-right '✕' button.
   void _handleCloseTap() {
     HapticFeedback.lightImpact();
-    _triggerDismiss(targetOffset: const Offset(0, 160));
+    // ✕ means stop & dismiss — drag-dismiss is what converts to the
+    // floating circle. (Previously ✕ also converted, so it could
+    // never actually close the player.)
+    _triggerDismiss(
+      targetOffset: const Offset(0, 160),
+      convertToFloating: false,
+    );
   }
 
   // ──────────────────────── Gesture Drag Handling ────────────────────────
@@ -233,9 +256,9 @@ class _MiniPlayerState extends State<MiniPlayer> with TickerProviderStateMixin {
         final Track? currentTrack = service.currentTrack;
 
         // If a brand-new track has started, lift the dismissed flag
-        if (currentTrack != null && currentTrack.id != _lastSeenTrackId) {
+        if (currentTrack != null && _trackKey(currentTrack) != _lastSeenTrackKey) {
           _dismissed = false;
-          _lastSeenTrackId = currentTrack.id;
+          _lastSeenTrackKey = _trackKey(currentTrack);
           _cachedTrack = currentTrack;
         } else if (currentTrack != null) {
           _cachedTrack = currentTrack;

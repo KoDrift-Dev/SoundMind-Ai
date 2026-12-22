@@ -25,6 +25,7 @@ import '../widgets/track_artwork.dart';
 import '../online/models/online_search_result.dart';
 import '../services/youtube_service.dart';
 import '../services/online_playback_helper.dart';
+import '../services/queue_mix.dart';
 import '../services/audio_player_service.dart';
 import '../services/taste_profile_service.dart';
 import '../utils/duration_formatter.dart';
@@ -1553,7 +1554,12 @@ class _HomeScreenState extends State<HomeScreen>
 
       candidates.shuffle();
       final first = candidates.first;
-      final remaining = candidates.skip(1).take(14).toList();
+      // Spread artists so the queue is a mix, not one singer in a row.
+      final remaining = spreadByArtist(
+        candidates.skip(1).toList(),
+        artistOf: (t) => t.artist,
+        avoidFirstArtist: first.artist,
+      ).take(14).toList();
 
       if (mounted) {
         final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -1576,6 +1582,7 @@ class _HomeScreenState extends State<HomeScreen>
               if (streamUrl != null && streamUrl.isNotEmpty) {
                 await AudioPlayerService.instance.addToQueue(
                   Track(
+                    onlineId: item.id,
                     filePath: streamUrl,
                     title: item.title,
                     artist: item.artist,
@@ -1602,7 +1609,11 @@ class _HomeScreenState extends State<HomeScreen>
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final onlineAccent = OnlineTheme.accent(isDark);
     final first = mix.tracks.first;
-    final remaining = mix.tracks.skip(1).toList();
+    final remaining = spreadByArtist(
+      mix.tracks.skip(1).toList(),
+      artistOf: (t) => t.artist,
+      avoidFirstArtist: first.artist,
+    );
 
     OnlinePlaybackHelper.playOnlineTrack(
       context,
@@ -1622,6 +1633,7 @@ class _HomeScreenState extends State<HomeScreen>
           if (streamUrl != null && streamUrl.isNotEmpty) {
             await AudioPlayerService.instance.addToQueue(
               Track(
+                onlineId: item.id,
                 filePath: streamUrl,
                 title: item.title,
                 artist: item.artist,
