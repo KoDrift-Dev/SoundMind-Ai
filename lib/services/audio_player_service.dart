@@ -285,6 +285,8 @@ class AudioPlayerService extends ChangeNotifier {
 
   final Set<String> _queuedOnlineIds = {};
   bool _isReplenishingAutoNext = false;
+  Timer? _autoNextDeferTimer;
+  DateTime? _lastAutoNextReplenishAt;
   String? _currentAutoNextSeedVideoId;
   String? _currentAutoNextSeedTitle;
   String? _currentAutoNextSeedArtist;
@@ -309,11 +311,16 @@ class AudioPlayerService extends ChangeNotifier {
         _queuedOnlineIds.add(t.onlineId!);
       }
     }
-    _checkAndReplenishAutoNext();
+    _autoNextDeferTimer?.cancel();
+    _autoNextDeferTimer = Timer(const Duration(seconds: 20), () {
+      _checkAndReplenishAutoNext();
+    });
   }
 
   /// Disables auto-next mode (e.g. when playing local tracks or stopping).
   void stopAutoNext() {
+    _autoNextDeferTimer?.cancel();
+    _autoNextDeferTimer = null;
     _isAutoNextEnabled = false;
     _queuedOnlineIds.clear();
     _currentAutoNextSeedVideoId = null;
@@ -326,9 +333,20 @@ class AudioPlayerService extends ChangeNotifier {
     if (!_isAutoNextEnabled || _isReplenishingAutoNext) return;
     final curIdx = player.currentIndex ?? 0;
     final remaining = (currentPlaylist.length - 1) - curIdx;
-    if (remaining < 3) {
-      _replenishAutoNextQueue();
+    if (remaining >= 3) return;
+    final last = _lastAutoNextReplenishAt;
+    if (remaining > 0 && last != null) {
+      final elapsed = DateTime.now().difference(last);
+      const cooldown = Duration(seconds: 45);
+      if (elapsed < cooldown) {
+        _autoNextDeferTimer?.cancel();
+        _autoNextDeferTimer = Timer(cooldown - elapsed, () {
+          _checkAndReplenishAutoNext();
+        });
+        return;
+      }
     }
+    _replenishAutoNextQueue();
   }
 
   Future<void> _replenishAutoNextQueue() async {
@@ -389,6 +407,9 @@ class AudioPlayerService extends ChangeNotifier {
             _currentAutoNextSeedTitle = candidate.title;
             _currentAutoNextSeedArtist = candidate.artist;
             debugPrint('AudioPlayerService: Successfully auto-queued "${candidate.title}"');
+            if (addedCount < 2) {
+              await Future.delayed(const Duration(seconds: 2));
+            }
           }
         } catch (e) {
           debugPrint('AudioPlayerService: Failed to resolve auto-next candidate ${candidate.id}: $e');
@@ -398,6 +419,7 @@ class AudioPlayerService extends ChangeNotifier {
       debugPrint('AudioPlayerService: Error in _replenishAutoNextQueue: $e');
     } finally {
       _isReplenishingAutoNext = false;
+      _lastAutoNextReplenishAt = DateTime.now();
     }
   }
 

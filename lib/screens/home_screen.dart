@@ -1265,12 +1265,12 @@ class _HomeScreenState extends State<HomeScreen>
       final mixPage = _rotateFeedPage(_lastMixPage);
       _lastMixPage = mixPage;
 
-      final mixFutures = chosenGenres.map((genre) async {
+      Future<_OnlineMix?> loadGenre(String genre) async {
         try {
           final results = await _youtubeService
               .searchVideosPage(YoutubeService.queryForGenre(genre),
                   page: mixPage, targetGenre: genre)
-              .timeout(const Duration(seconds: 10), onTimeout: () => []);
+              .timeout(const Duration(seconds: 20), onTimeout: () => []);
 
           final filteredTracks = results.where((track) {
             final dur = track.duration?.trim() ?? '';
@@ -1307,10 +1307,20 @@ class _HomeScreenState extends State<HomeScreen>
           }
         } catch (_) {}
         return null;
-      });
+      }
 
-      final results = await Future.wait(mixFutures);
-      final List<_OnlineMix> loaded = results.whereType<_OnlineMix>().toList();
+      // Load genres in batches of 2 (matches the search slot limit) and
+      // show each batch as it lands, instead of firing all 6 searches at
+      // once and rebuilding the whole section in one frame.
+      final List<_OnlineMix> loaded = [];
+      for (var i = 0; i < chosenGenres.length; i += 2) {
+        final batch = chosenGenres.skip(i).take(2);
+        final batchResults = await Future.wait(batch.map(loadGenre));
+        loaded.addAll(batchResults.whereType<_OnlineMix>());
+        if (mounted && loaded.isNotEmpty) {
+          setState(() => _mixes = List.of(loaded));
+        }
+      }
 
       if (mounted) {
         setState(() {
@@ -1379,7 +1389,7 @@ class _HomeScreenState extends State<HomeScreen>
       final results = await _youtubeService
           .searchVideosPage(_singlesQuery(),
               page: page, targetGenre: _selectedSinglesGenre)
-          .timeout(const Duration(seconds: 9), onTimeout: () => []);
+          .timeout(const Duration(seconds: 20), onTimeout: () => []);
 
       if (mounted) {
         final fresh = _dropPreviouslyShown(results, 8, _lastSinglesIds);
@@ -1417,7 +1427,7 @@ class _HomeScreenState extends State<HomeScreen>
       final more = await _youtubeService
           .searchVideosPage(_singlesQuery(),
               page: page, targetGenre: _selectedSinglesGenre)
-          .timeout(const Duration(seconds: 8), onTimeout: () => []);
+          .timeout(const Duration(seconds: 20), onTimeout: () => []);
 
       if (mounted) {
         final existingIds = _singles.map((s) => s.id).toSet();

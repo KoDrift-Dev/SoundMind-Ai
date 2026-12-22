@@ -94,7 +94,7 @@ class YoutubeService {
   bool _prefsLoaded = false;
 
   Duration get _attemptTimeout => Duration(
-      milliseconds: (_latencyEwmaMs * 2.5).clamp(8000, 15000).round());
+      milliseconds: (_latencyEwmaMs * 2.5).clamp(12000, 20000).round());
 
   void _recordLatency(Stopwatch sw) {
     final ms = sw.elapsedMilliseconds.toDouble();
