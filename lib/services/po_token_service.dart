@@ -6,13 +6,17 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 /// On-device BotGuard PO-token provider (YMusic/NewPipe style).
 ///
-/// A hidden 1x1 WebView on youtube.com origin runs the BotGuard VM via
-/// bgutils-js (MIT, pinned version) and mints:
+/// A hidden 1x1 WebView runs the BotGuard VM via bgutils-js (MIT, pinned
+/// version) and mints:
 ///  - player tokens bound to a videoId (serviceIntegrityDimensions.poToken)
 ///  - GVS tokens bound to visitorData (appended as `pot=` on stream URLs)
 ///
-/// Web BotGuard tokens are platform-bound: they only work with WEB /
-/// WEB_REMIX clients, never IOS/ANDROID. Callers must pair them correctly.
+/// The page is a BLANK html string with baseUrl https://www.youtube.com/ —
+/// origin is youtube.com (BotGuard + /api/jnn same-origin fetch work, and
+/// tokens minted off youtube.com get refused), but there is no CSP header,
+/// so the bgutils CDN import is not blocked. Loading youtube.com itself
+/// fails: its CSP script-src blocks cdn.jsdelivr.net (device log 22 Dec:
+/// "PoToken: mint failed Failed to fetch dynamically imported module").
 ///
 /// Any failure returns null and playback falls back to token-free clients,
 /// so this can never make playback worse than before.
@@ -26,9 +30,20 @@ class PoTokenService {
   DateTime? _minterExpiresAt;
   int _seq = 0;
   final Map<int, Completer<String?>> _pending = {};
+  final Map<String, (String, DateTime)> _tokenCache = {};
+  final Map<String, Future<String?>> _mintInFlight = {};
+
+  static const _blankPage =
+      '<!doctype html><html><head><meta charset="utf-8">'
+      '<title>YouTube</title></head><body></body></html>';
 
   /// Controller for the hidden widget mounted in MaterialApp.builder.
   WebViewController get controller => _controller ??= _create();
+
+  Future<void> _loadBlank(WebViewController c) => c.loadHtmlString(
+        _blankPage,
+        baseUrl: 'https://www.youtube.com/',
+      );
 
   WebViewController _create() {
     final c = WebViewController()
@@ -41,7 +56,7 @@ class PoTokenService {
       ..setNavigationDelegate(
         NavigationDelegate(onPageFinished: (_) => _pageReady = true),
       );
-    unawaited(c.loadRequest(Uri.parse('https://www.youtube.com/')));
+    unawaited(_loadBlank(c));
     return c;
   }
 
@@ -77,6 +92,7 @@ class PoTokenService {
   void invalidate() {
     _minterReady = false;
     _minterExpiresAt = null;
+    _tokenCache.clear();
     debugPrint('PoToken: invalidated, will re-mint on next request');
   }
 
@@ -87,7 +103,7 @@ class PoTokenService {
     }
     if (!_pageReady) {
       try {
-        await c.loadRequest(Uri.parse('https://www.youtube.com/'));
+        await _loadBlank(c);
       } catch (_) {}
       for (var i = 0; i < 40 && !_pageReady; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 250));
@@ -97,9 +113,31 @@ class PoTokenService {
   }
 
   /// Mint a PO token bound to [binding] (videoId or visitorData).
+  /// Cached per binding for 30 min; concurrent mints share one run.
   /// Returns null on any failure; never throws.
-  Future<String?> mint(String binding) async {
-    if (binding.isEmpty) return null;
+  Future<String?> mint(String binding) {
+    if (binding.isEmpty) return Future.value(null);
+    final cached = _tokenCache[binding];
+    if (cached != null &&
+        DateTime.now().difference(cached.$2) < const Duration(minutes: 30)) {
+      return Future.value(cached.$1);
+    }
+    return _mintInFlight.putIfAbsent(binding, () async {
+      try {
+        final token = await _mintUncached(binding);
+        if (token != null) {
+          _tokenCache[binding] = (token, DateTime.now());
+          debugPrint(
+              'PoToken: mint ok len=${token.length} binding=${binding.length > 20 ? 'visitorData' : binding}');
+        }
+        return token;
+      } finally {
+        _mintInFlight.remove(binding);
+      }
+    });
+  }
+
+  Future<String?> _mintUncached(String binding) async {
     try {
       if (!await _ensurePage()) return null;
       final id = ++_seq;
@@ -128,9 +166,16 @@ class PoTokenService {
   const send = (o) => PoTokenBridge.postMessage(JSON.stringify(o));
   try {
     if (${forceInit ? 'true' : 'false'} || !window.__smMinter) {
-      const BG = await import('https://cdn.jsdelivr.net/npm/bgutils-js@4.0.3/dist/exports/botguard.js');
-      const WP = await import('https://cdn.jsdelivr.net/npm/bgutils-js@4.0.3/dist/exports/webpo.js');
-      const UT = await import('https://cdn.jsdelivr.net/npm/bgutils-js@4.0.3/dist/exports/utils.js');
+      const load = async (name) => {
+        try {
+          return await import('https://cdn.jsdelivr.net/npm/bgutils-js@4.0.3/dist/exports/' + name);
+        } catch (e) {
+          return await import('https://unpkg.com/bgutils-js@4.0.3/dist/exports/' + name);
+        }
+      };
+      const BG = await load('botguard.js');
+      const WP = await load('webpo.js');
+      const UT = await load('utils.js');
       const requestKey = 'O43z0dpjhgX20SCx4KAo';
       const jnn = async (action, payload) => {
         const r = await fetch('https://www.youtube.com/api/jnn/v1/' + action, {

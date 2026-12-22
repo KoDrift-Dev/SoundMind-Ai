@@ -47,11 +47,13 @@ class _Client {
 /// Direct InnerTube `youtubei/v1/player` client (YMusic style), replacing
 /// youtube_explode_dart as the primary stream resolver.
 ///
-/// Order is deliberate:
-///  1. IOS (direct URLs, matched iOS headers, no PO token needed)
-///  2. WEB_REMIX + BotGuard PO token (player token bound to videoId,
-///     GVS token bound to visitorData appended as `pot=`)
-///  3. ANDROID_VR / TV embedded / ANDROID sdkless fallbacks
+/// Order is deliberate (device log 22 Dec: IOS/ANDROID URLs without a GVS
+/// token serve only ~1 MB then 403 on deep ranges — token is now required
+/// for every client on this connection):
+///  1. WEB_REMIX + BotGuard PO token (player token bound to videoId,
+///     GVS token bound to visitorData appended as `pot=`) — also establishes
+///     the visitorData session the GVS token is bound to
+///  2. IOS / ANDROID_VR / TV embedded / ANDROID, same `pot=` appended
 /// Headers always match the client that produced the URL.
 class InnertubePlayer {
   InnertubePlayer._();
@@ -66,6 +68,21 @@ class InnertubePlayer {
       'com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip';
 
   static final List<_Client> _clients = [
+    const _Client(
+      'WEB_REMIX',
+      'https://music.youtube.com/youtubei/v1/player?prettyPrint=false',
+      {
+        'client': {
+          'clientName': 'WEB_REMIX',
+          'clientVersion': '1.20251208.01.00',
+          'hl': 'en',
+          'gl': 'PK',
+          'userAgent': _webUa,
+        },
+      },
+      _webUa,
+      webFamily: true,
+    ),
     const _Client(
       'IOS',
       'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
@@ -84,21 +101,6 @@ class InnertubePlayer {
         },
       },
       _iosUa,
-    ),
-    const _Client(
-      'WEB_REMIX',
-      'https://music.youtube.com/youtubei/v1/player?prettyPrint=false',
-      {
-        'client': {
-          'clientName': 'WEB_REMIX',
-          'clientVersion': '1.20251208.01.00',
-          'hl': 'en',
-          'gl': 'PK',
-          'userAgent': _webUa,
-        },
-      },
-      _webUa,
-      webFamily: true,
     ),
     const _Client(
       'ANDROID_VR',
@@ -155,6 +157,15 @@ class InnertubePlayer {
 
   String? _visitorData;
 
+  /// GVS token for appending `pot=` to a stream URL obtained elsewhere
+  /// (youtube_explode fallback). Null until a session visitorData exists
+  /// and minting succeeds.
+  Future<String?> gvsToken() async {
+    final vd = _visitorData;
+    if (vd == null) return null;
+    return PoTokenService.instance.mint(vd);
+  }
+
   /// Try every client in order; [probe] verifies a candidate URL actually
   /// serves bytes past the 1MB cutoff. Returns the first verified stream.
   Future<InnertubeStream?> resolve(
@@ -175,9 +186,12 @@ class InnertubePlayer {
             return c;
           }
           debugPrint(
-            'InnertubePlayer: probe failed ${client.name} itag=${c.itag}',
+            'InnertubePlayer: probe failed ${client.name} itag=${c.itag} '
+            'pot=${c.url.contains('pot=')}',
           );
-          if (client.webFamily) PoTokenService.instance.invalidate();
+          // Do NOT invalidate the minter on a probe 403: re-running
+          // BotGuard per candidate was most of the 50 s resolve in the
+          // device log. Invalidate only on an explicit bot rejection.
         }
       } catch (e) {
         debugPrint('InnertubePlayer: ${client.name} failed: $e');
@@ -190,8 +204,17 @@ class InnertubePlayer {
     String videoId,
     _Client client,
   ) async {
+    // Deep-copy context so visitorData can join the session: the GVS
+    // `pot=` token is bound to this visitorData, so the player request
+    // must carry the same one or googlevideo rejects past ~1 MB.
+    final context = jsonDecode(jsonEncode(client.context))
+        as Map<String, dynamic>;
+    if (_visitorData != null) {
+      (context['client'] as Map<String, dynamic>)['visitorData'] =
+          _visitorData;
+    }
     final body = <String, dynamic>{
-      'context': client.context,
+      'context': context,
       'videoId': videoId,
       'contentCheckOk': true,
       'racyCheckOk': true,
@@ -204,9 +227,9 @@ class InnertubePlayer {
       if (playerToken != null) {
         body['serviceIntegrityDimensions'] = {'poToken': playerToken};
       }
-      if (_visitorData != null) {
-        gvsToken = await PoTokenService.instance.mint(_visitorData!);
-      }
+    }
+    if (_visitorData != null) {
+      gvsToken = await PoTokenService.instance.mint(_visitorData!);
     }
 
     final httpClient = HttpClient()
@@ -219,9 +242,9 @@ class InnertubePlayer {
       if (client.webFamily) {
         req.headers.set('Origin', 'https://music.youtube.com');
         req.headers.set('Referer', 'https://music.youtube.com/');
-        if (_visitorData != null) {
-          req.headers.set('X-Goog-Visitor-Id', _visitorData!);
-        }
+      }
+      if (_visitorData != null) {
+        req.headers.set('X-Goog-Visitor-Id', _visitorData!);
       }
       req.add(utf8.encode(jsonEncode(body)));
       final res = await req.close().timeout(const Duration(seconds: 15));
@@ -235,9 +258,9 @@ class InnertubePlayer {
       final vd = (data['responseContext'] as Map?)?['visitorData'] as String?;
       if (vd != null && vd.isNotEmpty && vd != _visitorData) {
         _visitorData = vd;
-        if (client.webFamily) {
-          gvsToken = await PoTokenService.instance.mint(vd);
-        }
+        // Session changed: GVS token must be bound to the new visitorData,
+        // for every client (IOS/ANDROID URLs 403 past ~1 MB without pot=).
+        gvsToken = await PoTokenService.instance.mint(vd);
       }
 
       final status = (data['playabilityStatus'] as Map?)?['status'] as String?;
@@ -303,8 +326,9 @@ class InnertubePlayer {
         if (r != 0) return r;
         return b.bitrate.compareTo(a.bitrate);
       });
-      // Probing every format is slow; top 4 candidates are enough.
-      return out.take(4).toList();
+      // Probing every format is slow (50 s resolve in device log);
+      // itag 140 + two fallbacks are enough.
+      return out.take(3).toList();
     } finally {
       httpClient.close(force: true);
     }

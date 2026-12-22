@@ -1052,19 +1052,10 @@ class YoutubeService {
     final client = HttpClient();
     client.connectionTimeout = const Duration(seconds: 6);
     try {
-      final startOk = await _probeRange(client, uri, headers, 'bytes=0-65535');
-      if (!startOk) return false;
-
-      if (totalBytes == null || totalBytes > 1048576 + 16384) {
-        final midOk =
-            await _probeRange(client, uri, headers, 'bytes=1048576-1064959');
-        if (!midOk) return false;
-      }
-
-      // Deep probe: a FULL-SIZE chunk (same size YoutubeStreamAudioSource
-      // uses) near the end of the file. Some client URLs (ANDROID without PO
-      // token) pass the tiny 16 KB probe at 1 MB but return 403 for real
-      // chunks past ~1.1 MB, so playback died after ~1 minute / a few secs.
+      // Deep probe FIRST: a FULL-SIZE chunk near the end of the file.
+      // URLs without a GVS PO token pass the start/1 MB probes but 403
+      // here (device log 22 Dec), so checking deep first rejects bad
+      // candidates in one request instead of three.
       const deepSize = 524288;
       if (totalBytes != null && totalBytes > 1048576 + 131072) {
         final deepStart = totalBytes - deepSize;
@@ -1076,7 +1067,8 @@ class YoutubeService {
             await _probeRange(client, uri, headers, 'bytes=2097152-2621439');
         if (!deepOk) return false;
       }
-      return true;
+      final startOk = await _probeRange(client, uri, headers, 'bytes=0-65535');
+      return startOk;
     } finally {
       client.close(force: true);
     }
@@ -1127,8 +1119,12 @@ class YoutubeService {
         ? <StreamInfo>[...muxedCandidates, ...audioCandidates]
         : <StreamInfo>[...audioCandidates, ...muxedCandidates];
 
+    // Same GVS pot= as the InnerTube path: without it these URLs 403
+    // past ~1 MB too (device log 22 Dec, explode fallback included).
+    final pot = await InnertubePlayer.instance.gvsToken();
     for (final s in ordered) {
-      final url = s.url.toString();
+      var url = s.url.toString();
+      if (pot != null && !url.contains('pot=')) url = '$url&pot=$pot';
       final ok = await _probeStreamUrl(
         url,
         headers,
