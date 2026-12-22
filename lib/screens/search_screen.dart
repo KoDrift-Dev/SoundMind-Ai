@@ -32,8 +32,10 @@ const List<String> kBrowseGenres = [
   'EDM', 'R&B', 'Trap', 'Instrumental', 'Ambient', 'Devotional',
 ];
 
-// One-tap trending searches shown on the discovery page (desi-first).
-const List<String> kTrendingSearches = [
+// One-tap suggestions shown only while the search box is focused
+// (desi-first). The unfocused page goes straight to the music list:
+// genre pills already cover browsing, so no Trending Searches section.
+const List<String> kSearchSuggestions = [
   'Bollywood new songs',
   'Pakistani trending songs',
   'Coke Studio Pakistan',
@@ -1127,6 +1129,9 @@ class _SearchScreenState extends State<SearchScreen>
       );
     }
 
+    if (_searchFocusNode.hasFocus && _query.isEmpty) {
+      return _buildLocalSuggestions(isDark);
+    }
     if (_query.isEmpty) return _buildIdleState(isDark);
     if (_localResults.isEmpty) {
       return _buildEmptyState(
@@ -1493,8 +1498,8 @@ class _SearchScreenState extends State<SearchScreen>
         ),
         const SizedBox(height: 12),
 
-        // ─── Discovery feed: recent + trending searches, then
-        // music-app list rows (square art), not video-thumbnail grid ───
+        // ─── Discovery feed: music-app list rows (square art) right
+        // under the genre pills, not video-thumbnail grid ───
         Expanded(
           child: RefreshIndicator(
             color: onlineAccent,
@@ -1573,124 +1578,14 @@ class _SearchScreenState extends State<SearchScreen>
     );
   }
 
+  // Unfocused discovery header: music label only. Recent searches and
+  // suggestions live in the focused view (_buildOnlineSuggestions), and
+  // the genre pills above already cover browsing — so the song list
+  // starts right under the pills instead of below two chip sections.
   Widget _buildDiscoveryHeader(bool isDark, Color onlineAccent) {
-    Widget chip(String term, IconData icon) {
-      return GestureDetector(
-        onTap: () {
-          HapticFeedback.selectionClick();
-          _handleChipTap(term);
-        },
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          decoration: BoxDecoration(
-            color: isDark
-                ? Colors.white.withValues(alpha: 0.06)
-                : Colors.white.withValues(alpha: 0.85),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: onlineAccent.withValues(alpha: isDark ? 0.25 : 0.2),
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 13, color: onlineAccent),
-              const SizedBox(width: 6),
-              Text(
-                term,
-                style: TextStyle(
-                  fontFamily: AppTypography.uiFont,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: _SC.primary(isDark),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (_onlineRecentSearches.isNotEmpty) ...[
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                _SectionLabel(
-                  label: AppStrings.recentSearches,
-                  icon: Icons.history_rounded,
-                  accentColor: onlineAccent,
-                  isDark: isDark,
-                ),
-                GestureDetector(
-                  onTap: () {
-                    setState(() => _onlineRecentSearches.clear());
-                    _persistCurrentHistory();
-                  },
-                  child: Text(
-                    AppStrings.clearAll,
-                    style: TextStyle(
-                      fontFamily: AppTypography.uiFont,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: onlineAccent,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 10),
-          SizedBox(
-            height: 36,
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              scrollDirection: Axis.horizontal,
-              itemCount: _onlineRecentSearches.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (context, i) {
-                final term = _onlineRecentSearches[i];
-                return _HistoryChip(
-                  term: term,
-                  isDark: isDark,
-                  accentColor: onlineAccent,
-                  onTap: () => _handleChipTap(term),
-                  onRemove: () {
-                    setState(() => _onlineRecentSearches.remove(term));
-                    _persistCurrentHistory();
-                  },
-                );
-              },
-            ),
-          ),
-          const SizedBox(height: 18),
-        ],
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: _SectionLabel(
-            label: 'Trending Searches',
-            icon: Icons.trending_up_rounded,
-            accentColor: onlineAccent,
-            isDark: isDark,
-          ),
-        ),
-        const SizedBox(height: 10),
-        SizedBox(
-          height: 36,
-          child: ListView.separated(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            scrollDirection: Axis.horizontal,
-            itemCount: kTrendingSearches.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 8),
-            itemBuilder: (_, i) =>
-                chip(kTrendingSearches[i], Icons.trending_up_rounded),
-          ),
-        ),
-        const SizedBox(height: 18),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 20),
           child: _SectionLabel(
@@ -1708,18 +1603,69 @@ class _SearchScreenState extends State<SearchScreen>
   }
 
   Widget _buildOnlineSuggestions(bool isDark, Color onlineAccent) {
-    // When the user has typed words, show live word suggestions!
+    // Focused view: recent searches + suggestions together. Typing
+    // narrows recents to matches and swaps in live suggestions below.
     if (_query.isNotEmpty) {
+      final q = _query.trim().toLowerCase();
+      final matchingRecents = _onlineRecentSearches
+          .where((t) => t.toLowerCase().contains(q))
+          .toList();
       return ListView(
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         physics: const BouncingScrollPhysics(),
         padding: const EdgeInsets.only(bottom: 140, top: 4),
         children: [
+          if (matchingRecents.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+              child: _SectionLabel(
+                label: AppStrings.recentSearches,
+                icon: Icons.history_rounded,
+                accentColor: onlineAccent,
+                isDark: isDark,
+              ),
+            ),
+            ...matchingRecents.map((term) {
+              return InkWell(
+                onTap: () {
+                  _controller.text = term;
+                  _controller.selection = TextSelection.fromPosition(
+                      TextPosition(offset: term.length));
+                  _runSearch(term);
+                  _commitToHistory(term);
+                  _searchFocusNode.unfocus();
+                },
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  child: Row(
+                    children: [
+                      Icon(Icons.history_rounded,
+                          size: 20, color: onlineAccent),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Text(
+                          term,
+                          style: TextStyle(
+                            fontFamily: AppTypography.uiFont,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: _SC.primary(isDark),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+            const SizedBox(height: 8),
+          ],
           if (_liveSuggestions.isNotEmpty) ...[
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
               child: _SectionLabel(
-                label: 'Search Suggestions',
+                label: 'Suggestions',
                 icon: Icons.auto_awesome_rounded,
                 accentColor: onlineAccent,
                 isDark: isDark,
@@ -1799,7 +1745,7 @@ class _SearchScreenState extends State<SearchScreen>
       );
     }
 
-    const popularSuggestions = kTrendingSearches;
+    const popularSuggestions = kSearchSuggestions;
 
     return ListView(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -1871,12 +1817,12 @@ class _SearchScreenState extends State<SearchScreen>
           const SizedBox(height: 24),
         ],
 
-        // Online Suggestions section
+        // Suggestions section (focused view only)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 20),
           child: _SectionLabel(
-            label: 'Trending Searches',
-            icon: Icons.trending_up_rounded,
+            label: 'Suggestions',
+            icon: Icons.auto_awesome_rounded,
             accentColor: onlineAccent,
             isDark: isDark,
           ),
@@ -1937,29 +1883,60 @@ class _SearchScreenState extends State<SearchScreen>
 
   // ─── Idle State (Local Library) ───
 
-  Widget _buildIdleState(bool isDark) {
-    final quickChips = _generateQuickChips();
-    final displayedTracks =
-        _filteredSuggestedTracks.take(_suggestedCount).toList();
+  // Focused local view: recent searches + suggestions together, mirroring
+  // the online focused view. Unfocused idle goes straight to the music.
+  Widget _buildLocalSuggestions(bool isDark) {
+    final suggestions = <String>{
+      ..._localTracks
+          .map((t) => t.artist)
+          .where((a) => a.isNotEmpty && a != '<unknown>')
+          .take(6),
+      ..._localTracks
+          .map((t) => t.album)
+          .whereType<String>()
+          .where((a) => a.isNotEmpty && a != '<unknown>')
+          .take(4),
+    }.toList();
+
+    Widget chip(String term, IconData icon) {
+      return GestureDetector(
+        onTap: () => _handleChipTap(term),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          decoration: BoxDecoration(
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.06)
+                : Colors.white.withValues(alpha: 0.85),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: widget.accentColor.withValues(alpha: 0.25),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 14, color: widget.accentColor),
+              const SizedBox(width: 6),
+              Text(
+                term,
+                style: TextStyle(
+                  fontFamily: AppTypography.uiFont,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: _SC.primary(isDark),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
 
     return ListView(
-      controller: _localScrollController,
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.only(bottom: 140),
+      padding: const EdgeInsets.only(bottom: 140, top: 8),
       children: [
-        // Voice search prompt
-        if (_isLocalMode && _speechAvailable) ...[
-          _VoiceSearchPrompt(
-            accentColor: widget.accentColor,
-            isDark: isDark,
-            isListening: _isListening,
-            onTap: _toggleVoiceSearch,
-          ),
-          const SizedBox(height: 20),
-        ],
-
-        // Recent searches (Local isolated)
         if (_localRecentSearches.isNotEmpty) ...[
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -2015,6 +1992,53 @@ class _SearchScreenState extends State<SearchScreen>
             ),
           ),
           const SizedBox(height: 24),
+        ],
+        if (suggestions.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: _SectionLabel(
+              label: 'Suggestions',
+              icon: Icons.auto_awesome_rounded,
+              accentColor: widget.accentColor,
+              isDark: isDark,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 10,
+              children: suggestions
+                  .map((t) => chip(t, Icons.search_rounded))
+                  .toList(),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildIdleState(bool isDark) {
+    final quickChips = _generateQuickChips();
+    final displayedTracks =
+        _filteredSuggestedTracks.take(_suggestedCount).toList();
+
+    return ListView(
+      controller: _localScrollController,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      physics: const BouncingScrollPhysics(),
+      padding: const EdgeInsets.only(bottom: 140),
+      children: [
+        // Voice search prompt
+        if (_isLocalMode && _speechAvailable) ...[
+          _VoiceSearchPrompt(
+            accentColor: widget.accentColor,
+            isDark: isDark,
+            isListening: _isListening,
+            onTap: _toggleVoiceSearch,
+          ),
+          const SizedBox(height: 20),
         ],
 
         // Suggested For You Header with Side Dropdown Filter & Active Tag

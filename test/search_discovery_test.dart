@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:soundmindai/screens/search_screen.dart'
-    show kBrowseGenres, kTrendingSearches;
+    show kBrowseGenres, kSearchSuggestions;
 import 'package:soundmindai/services/youtube_service.dart';
 
 void main() {
@@ -24,10 +24,10 @@ void main() {
       );
     });
 
-    test('trending searches lead with desi terms', () {
-      expect(kTrendingSearches.first, contains('Bollywood'));
-      expect(kTrendingSearches[1], contains('Pakistani'));
-      expect(kTrendingSearches.any((t) => t.contains('Coke Studio')), isTrue);
+    test('focused search suggestions lead with desi terms', () {
+      expect(kSearchSuggestions.first, contains('Bollywood'));
+      expect(kSearchSuggestions[1], contains('Pakistani'));
+      expect(kSearchSuggestions.any((t) => t.contains('Coke Studio')), isTrue);
     });
 
     test('compilation and long-mix videos are filtered', () {
