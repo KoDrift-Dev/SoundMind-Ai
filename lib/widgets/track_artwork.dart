@@ -72,7 +72,9 @@ class _TrackArtworkState extends State<TrackArtwork>
   void didUpdateWidget(covariant TrackArtwork oldWidget) {
     super.didUpdateWidget(oldWidget);
     // Only re-fetch when the track ID actually changes
-    if (oldWidget.track.id != widget.track.id) {
+    if (oldWidget.track.id != widget.track.id ||
+        oldWidget.track.onlineId != widget.track.onlineId ||
+        oldWidget.track.artUrl != widget.track.artUrl) {
       _loaded = false;
       _bytes = null;
       _resolve();
@@ -123,7 +125,23 @@ class _TrackArtworkState extends State<TrackArtwork>
     super.build(context); // required by AutomaticKeepAliveClientMixin
 
     Widget content;
-    if (!_loaded) {
+    final artUrl = widget.track.artUrl;
+    if (artUrl.isNotEmpty && artUrl.startsWith('http')) {
+      // Online track: show its thumbnail (previously ignored entirely).
+      content = _OnlineArtwork(
+        url: artUrl,
+        onlineId: widget.track.onlineId,
+        width: widget.width,
+        height: widget.height,
+        borderRadius: widget.borderRadius,
+        fallback: widget.customFallback ??
+            _Fallback(
+              width: widget.width,
+              height: widget.height,
+              borderRadius: widget.borderRadius,
+            ),
+      );
+    } else if (!_loaded) {
       // Show a static placeholder while bytes load (no animation = no flicker)
       content = _Placeholder(
         width: widget.width,
@@ -251,6 +269,79 @@ class _Fallback extends StatelessWidget {
             size: width * 0.5,
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Network artwork with fallback chain: given URL -> hqdefault ->
+/// mqdefault -> fallback widget. cacheWidth keeps decode small.
+class _OnlineArtwork extends StatefulWidget {
+  final String url;
+  final String? onlineId;
+  final double width;
+  final double height;
+  final double borderRadius;
+  final Widget fallback;
+  const _OnlineArtwork({
+    required this.url,
+    required this.onlineId,
+    required this.width,
+    required this.height,
+    required this.borderRadius,
+    required this.fallback,
+  });
+  @override
+  State<_OnlineArtwork> createState() => _OnlineArtworkState();
+}
+
+class _OnlineArtworkState extends State<_OnlineArtwork> {
+  int _idx = 0;
+  List<String> get _candidates {
+    final id = widget.onlineId;
+    final list = <String>[widget.url];
+    if (id != null && id.isNotEmpty) {
+      for (final name in ['hqdefault', 'mqdefault', 'default']) {
+        final u = 'https://i.ytimg.com/vi/$id/$name.jpg';
+        if (!list.contains(u)) list.add(u);
+      }
+    }
+    return list;
+  }
+
+  @override
+  void didUpdateWidget(covariant _OnlineArtwork old) {
+    super.didUpdateWidget(old);
+    if (old.url != widget.url || old.onlineId != widget.onlineId) _idx = 0;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final candidates = _candidates;
+    if (_idx >= candidates.length) return widget.fallback;
+    final dpr = MediaQuery.of(context).devicePixelRatio;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(widget.borderRadius),
+      child: Image.network(
+        candidates[_idx],
+        width: widget.width,
+        height: widget.height,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        cacheWidth: (widget.width * dpr).round().clamp(48, 720),
+        errorBuilder: (context, error, stack) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) setState(() => _idx++);
+          });
+          return widget.fallback;
+        },
+        loadingBuilder: (context, child, progress) => progress == null
+            ? child
+            : _Placeholder(
+                width: widget.width,
+                height: widget.height,
+                borderRadius: widget.borderRadius,
+              ),
       ),
     );
   }

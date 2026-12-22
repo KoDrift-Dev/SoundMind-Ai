@@ -437,20 +437,34 @@ class HomeScreen extends StatefulWidget {
         }
       }
 
-      // 5. Pick random discovery genre(s) from remaining genres
-      final remainingForDiscovery = eligibleGenres
-          .where((g) => !selectedGenres.contains(g))
+      // 5. Discovery only from desi-relevant genres (PK audience):
+      // random Jazz/Hollywood/Devotional mixes brought African and
+      // bhajan content the user never wants. Genres outside this set
+      // enter the feed only if the user selected/played them (weights).
+      const desiDiscovery = [
+        'Bollywood', 'Punjabi', 'Coke Studio', 'Pop', 'Qawali', 'Sufi',
+        'Ghazal', 'Slow and Reverb', 'Lo-fi', 'Indie', 'Folk', 'Acoustic',
+      ];
+      final remainingForDiscovery = desiDiscovery
+          .where((g) =>
+              eligibleGenres.contains(g) && !selectedGenres.contains(g))
           .toList();
       if (remainingForDiscovery.isNotEmpty) {
         remainingForDiscovery.shuffle(random);
         selectedGenres.addAll(remainingForDiscovery.take(discoveryCount));
       }
 
-      // 6. Cold-start fallback: if we don't have target genres yet, fill with random eligible genres
+      // 6. Cold start (no genre selected, no history): latest
+      // Bollywood + Pakistani trending mix, rotating within desi set.
       final targetTotal = weightedCount + discoveryCount;
       if (selectedGenres.length < targetTotal) {
-        final pool = eligibleGenres
-            .where((g) => !selectedGenres.contains(g))
+        const coldStart = [
+          'Bollywood', 'Punjabi', 'Coke Studio', 'Pop', 'Slow and Reverb',
+          'Qawali', 'Sufi', 'Ghazal', 'Lo-fi', 'Indie',
+        ];
+        final pool = coldStart
+            .where((g) =>
+                eligibleGenres.contains(g) && !selectedGenres.contains(g))
             .toList();
         pool.shuffle(random);
         int safetyLoop = 0;
@@ -463,8 +477,8 @@ class HomeScreen extends StatefulWidget {
       return selectedGenres;
     } catch (e, st) {
       debugPrint('HomeScreen: error in selectFeedGenres: $e\n$st');
-      // Fallback: random genres on any error
-      final fallback = List<String>.from(eligibleGenres)..shuffle(math.Random());
+      // Fallback: Bollywood + Pakistani mix on any error
+      const fallback = ['Bollywood', 'Punjabi', 'Coke Studio', 'Pop'];
       return fallback.take(weightedCount + discoveryCount).toList();
     }
   }
@@ -768,6 +782,58 @@ class _HomeScreenState extends State<HomeScreen>
     Future.delayed(const Duration(milliseconds: 2500), () {
       if (mounted) _loadSingles();
     });
+    // Background collect: warm cache for the pages/genres the next
+    // refresh will rotate to, so refresh/next feels instant.
+    Future.delayed(const Duration(seconds: 6), () {
+      if (mounted) _prefetchNextFeedPages();
+    });
+  }
+
+  bool _prefetching = false;
+
+  /// Paced background prefetch (one search at a time, 800ms gaps,
+  /// non-priority so playback resolution always wins). Warms the
+  /// search cache for rotate-pages 2/3 of trending + preferred
+  /// genres, and precaches visible thumbnails.
+  Future<void> _prefetchNextFeedPages() async {
+    if (_prefetching) return;
+    _prefetching = true;
+    try {
+      final genres = UserPreferencesService.instance.getPreferredGenres();
+      final jobs = <Future<void> Function()>[
+        for (final q in _trendingQueryVariants.take(2))
+          for (final page in [2, 3])
+            () => _youtubeService.prefetchSearchPage(q,
+                page: page, targetGenre: 'Trending'),
+        for (final g in genres.take(3))
+          for (final page in [2, 3])
+            () => _youtubeService.prefetchSearchPage(
+                YoutubeService.queryForGenre(g),
+                page: page,
+                targetGenre: g),
+      ];
+      for (final job in jobs.take(10)) {
+        if (!mounted) return;
+        await job();
+        await Future.delayed(const Duration(milliseconds: 800));
+      }
+      if (mounted) {
+        final thumbs = [..._featuredOnlinePool, ..._popularOnlinePool]
+            .map((t) => t.thumbnailUrl)
+            .whereType<String>()
+            .where((u) => u.isNotEmpty)
+            .take(16);
+        for (final u in thumbs) {
+          if (!mounted) return;
+          try {
+            await precacheImage(NetworkImage(u), context);
+          } catch (_) {}
+        }
+      }
+    } catch (_) {
+    } finally {
+      _prefetching = false;
+    }
   }
 
   Future<void> _loadFavoriteKeys() async {
@@ -1359,7 +1425,7 @@ class _HomeScreenState extends State<HomeScreen>
       if (preferred.isNotEmpty) {
         return '${preferred.take(3).join(" ")} hits songs';
       }
-      return 'trending music hits songs';
+      return 'latest Bollywood Pakistani trending hit songs 2026';
     }
     return YoutubeService.queryForGenre(_selectedSinglesGenre);
   }

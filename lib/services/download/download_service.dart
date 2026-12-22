@@ -332,8 +332,10 @@ class DownloadService {
       }
     }
 
-    final chosenStream = selectedQuality ??
-        await pickMuxedStreamForTier(videoId, qualityTier);
+    // Stream is resolved at execute time via InnerTube (VISIONOS);
+    // picking an explode muxed stream here only added a failing
+    // manifest fetch and a URL that 403s past ~1 MB.
+    const MuxedStreamInfo? chosenStream = null;
 
     final sanitizedTitle = _sanitizeFileName(title);
     final tempPath = p.join(_tempDir!.path, '$videoId.download.tmp');
@@ -527,123 +529,76 @@ class DownloadService {
         startByte = await tempFile.length();
       }
 
-      // 2. Refresh Stream URL & Verify Content-Length
-      String? currentUrl = task.streamUrl;
-      int? expectedTotal = task.totalBytes;
-
-      // If URL is missing, or if we are resuming/retrying, obtain fresh stream info
-      if (currentUrl == null || (_retryCounts[task.videoId] ?? 0) > 0) {
-        debugPrint('DownloadService: Fetching fresh stream URL for ${task.videoId}...');
-        final freshStream = await _youtubeService.getFreshStreamForQuality(
-          task.videoId,
-          task.qualityTag,
-        );
-
-        if (freshStream != null) {
-          final newTotal = freshStream.size.totalBytes;
-          currentUrl = freshStream.url.toString();
-          task.streamUrl = currentUrl;
-
-          // CONTENT-LENGTH VERIFICATION BEFORE RESUME:
-          // If the refreshed stream URL size does not match the original totalBytes,
-          // resume is unsafe (stream encoding differs). Truncate and restart from scratch!
-          if (expectedTotal != null &&
-              expectedTotal > 0 &&
-              newTotal != expectedTotal &&
-              startByte > 0) {
-            debugPrint(
-              'DownloadService: Content-Length mismatch ($newTotal vs $expectedTotal). Restarting from scratch.',
-            );
-            if (await tempFile.exists()) {
-              await tempFile.delete();
-            }
-            startByte = 0;
-            task.bytesDownloaded = 0;
-            expectedTotal = newTotal;
-            task.totalBytes = newTotal;
-          } else {
-            expectedTotal = newTotal;
-            task.totalBytes = newTotal;
-          }
-        }
-      }
-
-      if (currentUrl == null) {
+      // 2. Resolve via the same verified InnerTube path as playback
+      // (VISIONOS first). The old explode-muxed URL 403s past ~1 MB,
+      // so a stored streamUrl is never trusted here.
+      debugPrint('DownloadService: Resolving download stream for ${task.videoId}...');
+      final resolved = await _youtubeService.resolveDownloadStream(task.videoId);
+      if (resolved == null) {
         throw Exception('Stream URL unavailable. Video may be restricted.');
       }
-
-      // 3. Prepare headers matching the client that generated currentUrl
-      final streamHeaders = _youtubeService.headersForUrl(currentUrl);
-      final options = Options(
-        headers: {
-          ...streamHeaders,
-          if (startByte > 0) 'Range': 'bytes=$startByte-',
-        },
-        responseType: ResponseType.stream,
-        validateStatus: (status) =>
-            status != null && (status == 200 || status == 206),
-      );
-
-      final response = await _dio.get<ResponseBody>(
-        currentUrl,
-        options: options,
-        cancelToken: cancelToken,
-      );
-
-      final isPartial = response.statusCode == 206;
-
-      // Further verify Content-Range if returned
-      if (isPartial) {
-        final contentRange = response.headers.value('content-range');
-        if (contentRange != null && contentRange.contains('/')) {
-          final totalFromHeader =
-              int.tryParse(contentRange.split('/').last.trim());
-          if (totalFromHeader != null &&
-              expectedTotal != null &&
-              totalFromHeader != expectedTotal) {
-            debugPrint(
-              'DownloadService: Content-Range total ($totalFromHeader) != expected ($expectedTotal). Restarting.',
-            );
-            response.data?.stream.drain();
-            if (await tempFile.exists()) {
-              await tempFile.delete();
-            }
-            task.bytesDownloaded = 0;
-            task.totalBytes = totalFromHeader;
-            _executeDownload(task);
-            return;
-          }
+      final currentUrl = resolved.url;
+      task.streamUrl = currentUrl;
+      int? expectedTotal = resolved.totalBytes ?? task.totalBytes;
+      if (expectedTotal != null && expectedTotal > 0) {
+        if (task.totalBytes != null &&
+            task.totalBytes! > 0 &&
+            task.totalBytes != expectedTotal &&
+            startByte > 0) {
+          // Different encoding than the partial file: restart clean.
+          if (await tempFile.exists()) await tempFile.delete();
+          startByte = 0;
         }
-        raf = await tempFile.open(mode: FileMode.append);
-      } else {
-        // Server returned 200 (Full content, not partial) -> write from start
-        if (startByte > 0) {
-          debugPrint('DownloadService: Server returned 200 instead of 206. Resetting from byte 0.');
-        }
-        startByte = 0;
-        task.bytesDownloaded = 0;
-        final lenStr = response.headers.value('content-length');
-        if (lenStr != null) {
-          task.totalBytes = int.tryParse(lenStr) ?? task.totalBytes;
-        }
-        raf = await tempFile.open(mode: FileMode.write);
+        task.totalBytes = expectedTotal;
       }
 
+      // 3. Chunked Range download (512 KB bounded ranges, like the
+      // playback proxy). One open-ended GET hits YouTube's ~1 MB cap.
+      raf = await tempFile.open(
+          mode: startByte > 0 ? FileMode.append : FileMode.write);
       task.bytesDownloaded = startByte;
-
-      // 4. Stream response to disk incrementally
-      await for (final chunk in response.data!.stream) {
-        if (cancelToken.isCancelled) break;
-        await raf.writeFrom(chunk);
-        task.bytesDownloaded += chunk.length;
-
-        if (task.totalBytes != null && task.totalBytes! > 0) {
-          task.progress =
-              (task.bytesDownloaded / task.totalBytes!).clamp(0.0, 1.0);
+      const chunkSize = 524288;
+      var offset = startByte;
+      while (!cancelToken.isCancelled) {
+        if (expectedTotal != null && expectedTotal > 0 && offset >= expectedTotal) {
+          break;
         }
-
-        _notify(task);
-        _maybeSaveProgress();
+        final end = (expectedTotal != null && expectedTotal > 0)
+            ? (offset + chunkSize - 1).clamp(offset, expectedTotal - 1)
+            : offset + chunkSize - 1;
+        final response = await _dio.get<ResponseBody>(
+          currentUrl,
+          options: Options(
+            headers: {
+              ...resolved.headers,
+              'Range': 'bytes=$offset-$end',
+            },
+            responseType: ResponseType.stream,
+            validateStatus: (status) =>
+                status != null && (status == 200 || status == 206),
+          ),
+          cancelToken: cancelToken,
+        );
+        if (response.statusCode == 200 && offset > 0) {
+          // Server ignored Range: cannot append safely.
+          throw Exception('Server ignored range request');
+        }
+        var received = 0;
+        await for (final chunk in response.data!.stream) {
+          if (cancelToken.isCancelled) break;
+          await raf.writeFrom(chunk);
+          received += chunk.length;
+          task.bytesDownloaded += chunk.length;
+          if (task.totalBytes != null && task.totalBytes! > 0) {
+            task.progress =
+                (task.bytesDownloaded / task.totalBytes!).clamp(0.0, 1.0);
+          }
+          _notify(task);
+          _maybeSaveProgress();
+        }
+        if (received == 0) break;
+        offset += received;
+        if (expectedTotal == null && received < chunkSize) break;
       }
 
       await raf.close();

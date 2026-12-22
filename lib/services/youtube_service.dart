@@ -284,7 +284,7 @@ class YoutubeService {
                     id: '${m['id'] ?? ''}',
                     title: '${m['title'] ?? ''}',
                     artist: '${m['artist'] ?? ''}',
-                    thumbnailUrl: m['thumb'] as String?,
+                    thumbnailUrl: _normalizeThumb(m['thumb'] as String?, '${m['id'] ?? ''}'),
                     duration: m['dur'] as String?,
                     source: 'YouTube',
                   ))
@@ -429,43 +429,44 @@ class YoutubeService {
   static const Map<String, String> genreToQuery = {
     'All': 'Pakistani and Indian top hit music songs',
     'Trending': 'trending Pakistani and Indian hit songs latest',
-    'Pop': 'Pakistani pop and Bollywood pop hits songs',
-    'Rock': 'Pakistani rock and Sufi rock songs',
-    'Hip Hop': 'desi hip hop Pakistani Indian rap songs',
-    'Classical': 'classical Indian Pakistani raag sangeet',
+    'Pop': 'latest Pakistani pop Bollywood pop hit songs 2026',
+    'Rock': 'Pakistani rock band songs Junoon Strings Atif Aslam rock',
+    'Hip Hop': 'desi hip hop Pakistani Indian rap songs latest',
+    'Classical': 'Pakistani Indian classical raag sangeet ustad',
     'Qawali': 'Qawali Nusrat Fateh Ali Khan Rahat Sabri',
     'Sufi': 'Sufi songs Pakistani Indian',
-    'Jazz': 'desi jazz fusion music',
-    'Lo-fi': 'desi lofi Pakistani Indian chill songs',
-    'Slow and Reverb': 'slowed and reverb Bollywood Pakistani songs',
-    'EDM': 'desi EDM remix party songs',
+    'Jazz': 'Pakistani Indian jazz fusion Coke Studio instrumental',
+    'Lo-fi': 'desi lofi Bollywood Pakistani chill songs slowed',
+    'Slow and Reverb': 'slowed reverb Bollywood Pakistani songs latest',
+    'EDM': 'Bollywood Punjabi EDM remix party songs latest',
     'Bollywood': 'Bollywood songs playlist latest hits',
-    'Hollywood': 'Hollywood soundtrack songs',
+    'Hollywood': 'latest English pop hit songs 2026 trending',
     'Coke Studio': 'Coke Studio Pakistan hit songs',
     'Punjabi': 'Punjabi hit songs Pakistani Indian',
-    'Indie': 'Pakistani indie and Indian indie songs',
-    'Acoustic': 'acoustic unplugged Urdu Hindi songs',
-    'Instrumental': 'desi instrumental flute sitar violin music',
+    'Indie': 'Pakistani indie Indian indie songs latest',
+    'Acoustic': 'acoustic unplugged Urdu Hindi Bollywood songs',
+    'Instrumental': 'desi instrumental flute sitar rabab Pakistani music',
     'Devotional': 'devotional spiritual music songs',
     'Ghazal': 'ghazal classics Mehdi Hassan Ghulam Ali Jagjit Singh',
-    'R&B': 'desi R&B urban music songs',
-    'Trap': 'desi trap beats songs',
-    'Ambient': 'ambient relaxing Pakistani Indian music',
-    'Folk': 'Pakistani and Indian folk traditional songs',
+    'R&B': 'Pakistani Indian R&B urban songs latest',
+    'Trap': 'desi trap Pakistani Indian rap songs',
+    'Ambient': 'relaxing Urdu Hindi instrumental ambient music',
+    'Folk': 'Punjabi Sindhi Saraiki folk songs Pakistani',
   };
 
   static String queryForGenre(String genre) {
     return genreToQuery[genre] ?? '$genre music';
   }
 
+  // Feed is for a Pakistani audience: devotional/other-region content
+  // the user never asked for is filtered unless Devotional is the
+  // explicitly selected genre.
   static const List<String> negativeContentKeywords = [
-    'bhajan',
-    'aarti',
-    'mandir',
-    'devotional',
-    'kirtan',
-    'stuti',
-    'chalisa',
+    'bhajan', 'aarti', 'mandir', 'devotional', 'kirtan', 'stuti',
+    'chalisa', 'hanuman', 'shiv bhajan', 'krishna bhajan', 'ram bhajan',
+    'mata bhajan', 'devi bhajan', 'pooja', 'puja', 'stotra', 'mantra',
+    'gospel', 'worship song', 'afrobeat', 'amapiano', 'african music',
+    'भजन', 'आरती', 'कीर्तन', 'चालीसा', 'मंत्र',
   ];
 
   static bool hasNegativeKeywords(String text) {
@@ -526,7 +527,7 @@ class YoutubeService {
             id: v.id.value,
             title: v.title,
             artist: v.author,
-            thumbnailUrl: v.thumbnails.highResUrl,
+            thumbnailUrl: 'https://i.ytimg.com/vi/${v.id.value}/hqdefault.jpg',
             duration: formatDuration(v.duration),
             source: 'YouTube',
             previewUrl: null,
@@ -547,14 +548,17 @@ class YoutubeService {
       final sec = v.duration!.inSeconds;
       if (sec < 60 || sec > 1200) continue;
       if (isLikelyNonMusicTitle(v.title)) continue;
-      if (!allowDevotional && hasNegativeKeywords(v.title)) continue;
+      if (!allowDevotional &&
+            (hasNegativeKeywords(v.title) || hasNegativeKeywords(v.author))) {
+          continue;
+        }
 
       results.add(
         OnlineSearchResult(
           id: v.id.value,
           title: v.title,
           artist: v.author,
-          thumbnailUrl: v.thumbnails.highResUrl,
+          thumbnailUrl: 'https://i.ytimg.com/vi/${v.id.value}/hqdefault.jpg',
           duration: formatDuration(v.duration),
           source: 'YouTube',
           previewUrl: null,
@@ -1316,6 +1320,75 @@ class YoutubeService {
         unawaited(_persistStreamCache());
         return url;
       }
+      return null;
+    } finally {
+      _streamResolveFinished();
+    }
+  }
+
+  /// maxresdefault 404s for many videos; hqdefault always exists.
+  static String? _normalizeThumb(String? thumb, String id) {
+    if (id.isNotEmpty) return 'https://i.ytimg.com/vi/$id/hqdefault.jpg';
+    return thumb;
+  }
+
+  /// Background prefetch: fills the search cache (memory + disk) for a
+  /// query/page the UI will ask for next, so refresh/next is instant.
+  /// Non-priority: waits behind stream resolution, never bursts.
+  Future<void> prefetchSearchPage(String query,
+      {int page = 1, String? targetGenre}) async {
+    try {
+      await searchVideosPage(query, page: page, targetGenre: targetGenre);
+    } catch (_) {}
+  }
+
+  /// Download resolver: same verified InnerTube path as playback
+  /// (VISIONOS first). The old explode-muxed path 403s past ~1 MB,
+  /// which is why downloads never completed. Caller must fetch the
+  /// URL in bounded Range chunks, not one open-ended GET.
+  Future<({String url, Map<String, String> headers, int? totalBytes, int itag, int bitrate})?>
+      resolveDownloadStream(String videoId) async {
+    _streamResolveStarted();
+    try {
+      final stream = await InnertubePlayer.instance.resolve(
+        videoId,
+        probe: (c) =>
+            _probeStreamUrl(c.url, c.headers, totalBytes: c.contentLength),
+      );
+      if (stream != null) {
+        _urlHeaders[stream.url] = stream.headers;
+        _urlClientNames[stream.url] = stream.clientName;
+        debugPrint(
+            'YoutubeService: download stream ${stream.clientName} itag=${stream.itag}');
+        return (
+          url: stream.url,
+          headers: stream.headers,
+          totalBytes: stream.contentLength,
+          itag: stream.itag,
+          bitrate: stream.bitrate,
+        );
+      }
+      // Fallback: explode manifest (may still cap, but last resort).
+      final (manifest, client) = await _fetchManifestWithClient(videoId);
+      if (manifest == null) return null;
+      final candidates = manifest.audioOnly.isNotEmpty
+          ? manifest.audioOnly.toList()
+          : manifest.muxed.toList();
+      if (candidates.isEmpty) return null;
+      candidates.sort((a, b) => b.bitrate.compareTo(a.bitrate));
+      final best = candidates.first;
+      final headers =
+          client != null ? _headersForClient(client) : playbackHeaders;
+      _urlHeaders[best.url.toString()] = headers;
+      return (
+        url: best.url.toString(),
+        headers: headers,
+        totalBytes: best.size.totalBytes,
+        itag: best.tag,
+        bitrate: best.bitrate.bitsPerSecond,
+      );
+    } catch (e) {
+      debugPrint('YoutubeService resolveDownloadStream error: $e');
       return null;
     } finally {
       _streamResolveFinished();

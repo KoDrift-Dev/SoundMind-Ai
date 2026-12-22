@@ -312,7 +312,7 @@ class AudioPlayerService extends ChangeNotifier {
       }
     }
     _autoNextDeferTimer?.cancel();
-    _autoNextDeferTimer = Timer(const Duration(seconds: 20), () {
+    _autoNextDeferTimer = Timer(const Duration(seconds: 3), () {
       _checkAndReplenishAutoNext();
     });
   }
@@ -337,7 +337,7 @@ class AudioPlayerService extends ChangeNotifier {
     final last = _lastAutoNextReplenishAt;
     if (remaining > 0 && last != null) {
       final elapsed = DateTime.now().difference(last);
-      const cooldown = Duration(seconds: 45);
+      const cooldown = Duration(seconds: 20);
       if (elapsed < cooldown) {
         _autoNextDeferTimer?.cancel();
         _autoNextDeferTimer = Timer(cooldown - elapsed, () {
@@ -378,42 +378,58 @@ class AudioPlayerService extends ChangeNotifier {
 
       debugPrint('AudioPlayerService: Found ${unqueuedCandidates.length} candidate auto-next tracks');
 
-      int addedCount = 0;
-      for (final candidate in unqueuedCandidates) {
-        if (addedCount >= 2) break;
+      // Queue-visible-first: add metadata placeholders immediately so
+      // the queue shows auto-next right away, then resolve streams
+      // paced in the background (2s apart, no burst). A placeholder
+      // reached before resolution is handled by load-failure recovery.
+      final toQueue = unqueuedCandidates.take(3).toList();
+      final placeholders = <Track>[];
+      for (final candidate in toQueue) {
         if (!_isAutoNextEnabled) break;
-
+        final track = Track(
+          onlineId: candidate.id,
+          title: candidate.title,
+          artist: candidate.artist,
+          album: candidate.album,
+          artUrl: candidate.thumbnailUrl ?? '',
+          isMusic: true,
+          isResolving: true,
+        );
+        _queuedOnlineIds.add(candidate.id);
+        placeholders.add(track);
+        await addToQueue(track);
+        _currentAutoNextSeedVideoId = candidate.id;
+        _currentAutoNextSeedTitle = candidate.title;
+        _currentAutoNextSeedArtist = candidate.artist;
+      }
+      debugPrint('AudioPlayerService: auto-next queue visible (${placeholders.length} tracks), resolving streams paced...');
+      for (final track in placeholders) {
+        if (!_isAutoNextEnabled) break;
         try {
-          debugPrint('AudioPlayerService: Resolving auto-next stream for "${candidate.title}" (${candidate.id})...');
-          final streamUrl = await YoutubeService.instance.getAudioStreamUrl(candidate.id);
+          final streamUrl =
+              await YoutubeService.instance.getAudioStreamUrl(track.onlineId!);
+          final idx = currentPlaylist.indexOf(track);
           if (streamUrl != null && streamUrl.isNotEmpty) {
-            final track = Track(
-              onlineId: candidate.id,
-              filePath: streamUrl,
-              title: candidate.title,
-              artist: candidate.artist,
-              album: candidate.album,
-              artUrl: candidate.thumbnailUrl ?? '',
-              isMusic: true,
-              isResolving: false,
-            );
-
-            _queuedOnlineIds.add(candidate.id);
-            await addToQueue(track);
-            addedCount++;
-
-            // Shift seed to the latest queued track so recommendations keep evolving
-            _currentAutoNextSeedVideoId = candidate.id;
-            _currentAutoNextSeedTitle = candidate.title;
-            _currentAutoNextSeedArtist = candidate.artist;
-            debugPrint('AudioPlayerService: Successfully auto-queued "${candidate.title}"');
-            if (addedCount < 2) {
-              await Future.delayed(const Duration(seconds: 2));
+            track.filePath = streamUrl;
+            track.isResolving = false;
+            if (idx >= 0 && _playlistSource != null && idx < _playlistSource!.length) {
+              try {
+                await _playlistSource!.removeAt(idx);
+                await _playlistSource!.insert(idx, _createAudioSource(track));
+              } catch (e) {
+                debugPrint('AudioPlayerService: queue source swap failed: $e');
+              }
             }
+            debugPrint('AudioPlayerService: Successfully auto-queued "${track.title}"');
+          } else if (idx >= 0) {
+            await removeFromQueue(idx);
+            _queuedOnlineIds.remove(track.onlineId);
           }
+          notifyListeners();
         } catch (e) {
-          debugPrint('AudioPlayerService: Failed to resolve auto-next candidate ${candidate.id}: $e');
+          debugPrint('AudioPlayerService: Failed to resolve auto-next ${track.onlineId}: $e');
         }
+        await Future.delayed(const Duration(seconds: 2));
       }
     } catch (e) {
       debugPrint('AudioPlayerService: Error in _replenishAutoNextQueue: $e');

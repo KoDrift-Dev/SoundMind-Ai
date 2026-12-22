@@ -105,14 +105,20 @@ class MainNavigationState extends State<MainNavigation>
     AudioPlayerService.instance.loadPlaylist(playlist, index);
     setState(() {
       _isMiniPlayerFloating = false;
-      _previousIndex = _currentIndex;
+      if (_currentIndex != AppNavigation.playerTab) {
+        _previousIndex = _currentIndex;
+      }
       _currentIndex = AppNavigation.playerTab;
     });
   }
 
   void goBackFromPlayer() {
     setState(() {
-      _currentIndex = _previousIndex;
+      // _previousIndex can equal the player tab itself (song started
+      // while already on Player) — back must still leave the player.
+      _currentIndex = _previousIndex == AppNavigation.playerTab
+          ? AppNavigation.homeTab
+          : _previousIndex;
     });
   }
 
@@ -192,7 +198,9 @@ class MainNavigationState extends State<MainNavigation>
       child: Scaffold(
         // No AppBar — each screen has its own PageHeader
         extendBody: true,
-        backgroundColor: Colors.transparent,
+        // Solid bg: transparent scaffold flashed black for a frame
+        // when the bubble dismiss rebuilt the tree.
+        backgroundColor: isDark ? const Color(0xFF020712) : const Color(0xFFF1F5F9),
         body: Stack(
           children: [
             // Ambient background — base layer
@@ -264,6 +272,10 @@ class MainNavigationState extends State<MainNavigation>
                 onTabSelected: (index) {
                   HapticFeedback.selectionClick();
                   setState(() {
+                    if (index == AppNavigation.playerTab &&
+                        _currentIndex != AppNavigation.playerTab) {
+                      _previousIndex = _currentIndex;
+                    }
                     _currentIndex = index;
                   });
                 },
