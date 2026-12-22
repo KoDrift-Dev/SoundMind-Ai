@@ -1119,12 +1119,11 @@ class YoutubeService {
         ? <StreamInfo>[...muxedCandidates, ...audioCandidates]
         : <StreamInfo>[...audioCandidates, ...muxedCandidates];
 
-    // Same GVS pot= as the InnerTube path: without it these URLs 403
-    // past ~1 MB too (device log 22 Dec, explode fallback included).
-    final pot = await InnertubePlayer.instance.gvsToken();
+    // No pot= here: explode clients are mobile/TV, and a web BotGuard
+    // token is platform-bound — it cannot unlock their ~1 MB cap
+    // (device log 22 Dec: pot=true probes still 403).
     for (final s in ordered) {
-      var url = s.url.toString();
-      if (pot != null && !url.contains('pot=')) url = '$url&pot=$pot';
+      final url = s.url.toString();
       final ok = await _probeStreamUrl(
         url,
         headers,

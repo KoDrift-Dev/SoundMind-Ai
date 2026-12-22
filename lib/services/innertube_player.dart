@@ -31,7 +31,8 @@ class _Client {
   final String endpoint;
   final Map<String, dynamic> context;
   final String userAgent;
-  final bool webFamily; // BotGuard PO token applies
+  final bool webFamily; // BotGuard PO token applies (web clients only)
+  final bool needsVisitorData; // request must carry the web visitorData
   final Map<String, dynamic> extra;
 
   const _Client(
@@ -40,6 +41,7 @@ class _Client {
     this.context,
     this.userAgent, {
     this.webFamily = false,
+    this.needsVisitorData = false,
     this.extra = const {},
   });
 }
@@ -47,14 +49,20 @@ class _Client {
 /// Direct InnerTube `youtubei/v1/player` client (YMusic style), replacing
 /// youtube_explode_dart as the primary stream resolver.
 ///
-/// Order is deliberate (device log 22 Dec: IOS/ANDROID URLs without a GVS
-/// token serve only ~1 MB then 403 on deep ranges — token is now required
-/// for every client on this connection):
-///  1. WEB_REMIX + BotGuard PO token (player token bound to videoId,
-///     GVS token bound to visitorData appended as `pot=`) — also establishes
-///     the visitorData session the GVS token is bound to
-///  2. IOS / ANDROID_VR / TV embedded / ANDROID, same `pot=` appended
-/// Headers always match the client that produced the URL.
+/// Order is deliberate. Device log 22 Dec (mint ok, still 403) + sandbox
+/// reproduction proved three things:
+///  1. IOS/ANDROID URLs serve only ~1 MB then 403 on deep ranges. They need
+///     iOSGuard/DroidGuard tokens — a web BotGuard `pot=` is platform-bound
+///     and does NOT work on them (appending it changed nothing).
+///  2. WEB_REMIX's player token is SESSION-bound (visitorData), not
+///     videoId-bound like other web clients; sending a videoId-bound token
+///     gave UNPLAYABLE "The page needs to be reloaded".
+///  3. VISIONOS + web visitorData returns direct URLs, needs no PO token,
+///     and deep ranges serve 206 (verified live). Without visitorData it
+///     answers LOGIN_REQUIRED bot-check, so the session is established
+///     first via a WEB_REMIX search request.
+/// Order: VISIONOS, WEB_REMIX (session token + GVS pot=), ANDROID_VR,
+/// TV embedded, IOS, ANDROID. Headers match the issuing client.
 class InnertubePlayer {
   InnertubePlayer._();
   static final InnertubePlayer instance = InnertubePlayer._();
@@ -67,7 +75,29 @@ class InnertubePlayer {
   static const _androidUa =
       'com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip';
 
+  static const _visionUa =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 '
+      '(KHTML, like Gecko) Version/18.0 Safari/605.1.15';
+
   static final List<_Client> _clients = [
+    const _Client(
+      'VISIONOS',
+      'https://music.youtube.com/youtubei/v1/player?prettyPrint=false',
+      {
+        'client': {
+          'clientName': 'VISIONOS',
+          'clientVersion': '1.02',
+          'deviceMake': 'Apple',
+          'deviceModel': 'RealityDevice17,1',
+          'osName': 'visionOS',
+          'osVersion': '26.5.23O471',
+          'hl': 'en',
+          'gl': 'US',
+        },
+      },
+      _visionUa,
+      needsVisitorData: true,
+    ),
     const _Client(
       'WEB_REMIX',
       'https://music.youtube.com/youtubei/v1/player?prettyPrint=false',
@@ -82,25 +112,7 @@ class InnertubePlayer {
       },
       _webUa,
       webFamily: true,
-    ),
-    const _Client(
-      'IOS',
-      'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
-      {
-        'client': {
-          'clientName': 'IOS',
-          'clientVersion': '20.10.4',
-          'deviceMake': 'Apple',
-          'deviceModel': 'iPhone16,2',
-          'userAgent': _iosUa,
-          'hl': 'en',
-          'gl': 'US',
-          'osName': 'IOS',
-          'osVersion': '18.1.0.22B83',
-          'platform': 'MOBILE',
-        },
-      },
-      _iosUa,
+      needsVisitorData: true,
     ),
     const _Client(
       'ANDROID_VR',
@@ -131,12 +143,32 @@ class InnertubePlayer {
           'gl': 'US',
         },
       },
-      _webUa,
+      'Mozilla/5.0 (PlayStation; PlayStation 4/12.00) AppleWebKit/605.1.15 '
+          '(KHTML, like Gecko) Version/16.0 Safari/605.1.15',
       extra: {
         'thirdParty': {'embedUrl': 'https://www.youtube.com/'},
         'contentCheckOk': true,
         'racyCheckOk': true,
       },
+    ),
+    const _Client(
+      'IOS',
+      'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+      {
+        'client': {
+          'clientName': 'IOS',
+          'clientVersion': '20.10.4',
+          'deviceMake': 'Apple',
+          'deviceModel': 'iPhone16,2',
+          'userAgent': _iosUa,
+          'hl': 'en',
+          'gl': 'US',
+          'osName': 'IOS',
+          'osVersion': '18.1.0.22B83',
+          'platform': 'MOBILE',
+        },
+      },
+      _iosUa,
     ),
     const _Client(
       'ANDROID',
@@ -155,15 +187,66 @@ class InnertubePlayer {
     ),
   ];
 
+  /// Web-session visitorData (short form from WEB_REMIX). Only this one
+  /// may join VISIONOS/WEB_REMIX requests and token bindings — the long
+  /// visitorData IOS/ANDROID responses return is a different session and
+  /// overwriting with it broke the binding (mint len 168 vs 712 in log).
   String? _visitorData;
+  Future<String?>? _visitorDataInFlight;
 
-  /// GVS token for appending `pot=` to a stream URL obtained elsewhere
-  /// (youtube_explode fallback). Null until a session visitorData exists
-  /// and minting succeeds.
-  Future<String?> gvsToken() async {
-    final vd = _visitorData;
-    if (vd == null) return null;
-    return PoTokenService.instance.mint(vd);
+  /// Establish the web visitorData session via a WEB_REMIX search request.
+  /// VISIONOS answers LOGIN_REQUIRED bot-check without it; with it, direct
+  /// URLs serve deep ranges with no PO token (verified live 22 Dec).
+  Future<String?> _ensureVisitorData({bool refresh = false}) {
+    if (!refresh && _visitorData != null) return Future.value(_visitorData);
+    return _visitorDataInFlight ??= () async {
+      try {
+        final httpClient = HttpClient()
+          ..connectionTimeout = const Duration(seconds: 10);
+        try {
+          final req = await httpClient.postUrl(Uri.parse(
+              'https://music.youtube.com/youtubei/v1/search?prettyPrint=false'));
+          req.headers.set('Content-Type', 'application/json');
+          req.headers.set('User-Agent', _webUa);
+          req.headers.set('Origin', 'https://music.youtube.com');
+          req.headers.set('Referer', 'https://music.youtube.com/');
+          req.add(utf8.encode(jsonEncode({
+            'context': {
+              'client': {
+                'clientName': 'WEB_REMIX',
+                'clientVersion': '1.20251208.01.00',
+                'hl': 'en',
+                'gl': 'PK',
+                'userAgent': _webUa,
+              },
+            },
+            'query': 'music',
+          })));
+          final res = await req.close().timeout(const Duration(seconds: 15));
+          final text = await res.transform(utf8.decoder).join();
+          if (res.statusCode == 200) {
+            final data = jsonDecode(text) as Map<String, dynamic>;
+            final vd =
+                (data['responseContext'] as Map?)?['visitorData'] as String?;
+            if (vd != null && vd.isNotEmpty) {
+              _visitorData = vd;
+              debugPrint('InnertubePlayer: visitorData session ok '
+                  'len=${vd.length}');
+              return vd;
+            }
+          }
+          debugPrint('InnertubePlayer: visitorData fetch HTTP '
+              '${res.statusCode}');
+        } finally {
+          httpClient.close(force: true);
+        }
+      } catch (e) {
+        debugPrint('InnertubePlayer: visitorData fetch failed: $e');
+      } finally {
+        _visitorDataInFlight = null;
+      }
+      return _visitorData;
+    }();
   }
 
   /// Try every client in order; [probe] verifies a candidate URL actually
@@ -202,16 +285,19 @@ class InnertubePlayer {
 
   Future<List<InnertubeStream>> _fetchCandidates(
     String videoId,
-    _Client client,
-  ) async {
-    // Deep-copy context so visitorData can join the session: the GVS
-    // `pot=` token is bound to this visitorData, so the player request
-    // must carry the same one or googlevideo rejects past ~1 MB.
+    _Client client, {
+    bool retriedWithFreshSession = false,
+  }) async {
+    // Only session clients carry the web visitorData. Mobile/TV clients
+    // must NOT: it is a different session and their URLs reject anyway.
+    String? vd;
+    if (client.needsVisitorData) {
+      vd = await _ensureVisitorData();
+    }
     final context = jsonDecode(jsonEncode(client.context))
         as Map<String, dynamic>;
-    if (_visitorData != null) {
-      (context['client'] as Map<String, dynamic>)['visitorData'] =
-          _visitorData;
+    if (vd != null) {
+      (context['client'] as Map<String, dynamic>)['visitorData'] = vd;
     }
     final body = <String, dynamic>{
       'context': context,
@@ -221,15 +307,16 @@ class InnertubePlayer {
       ...client.extra,
     };
 
+    // BotGuard tokens apply to web clients ONLY. WEB_REMIX's player token
+    // is session-bound (visitorData), unlike other web clients which bind
+    // to videoId; the GVS pot= is likewise bound to the same visitorData.
     String? gvsToken;
-    if (client.webFamily) {
-      final playerToken = await PoTokenService.instance.mint(videoId);
+    if (client.webFamily && vd != null) {
+      final playerToken = await PoTokenService.instance.mint(vd);
       if (playerToken != null) {
         body['serviceIntegrityDimensions'] = {'poToken': playerToken};
       }
-    }
-    if (_visitorData != null) {
-      gvsToken = await PoTokenService.instance.mint(_visitorData!);
+      gvsToken = playerToken;
     }
 
     final httpClient = HttpClient()
@@ -238,13 +325,16 @@ class InnertubePlayer {
       final req = await httpClient.postUrl(Uri.parse(client.endpoint));
       req.headers.set('Content-Type', 'application/json');
       req.headers.set('User-Agent', client.userAgent);
-      req.headers.set('X-YouTube-Client-Name', _clientId(client.name));
+      final clientId = _clientId(client.name);
+      if (clientId != null) {
+        req.headers.set('X-YouTube-Client-Name', clientId);
+      }
       if (client.webFamily) {
         req.headers.set('Origin', 'https://music.youtube.com');
         req.headers.set('Referer', 'https://music.youtube.com/');
       }
-      if (_visitorData != null) {
-        req.headers.set('X-Goog-Visitor-Id', _visitorData!);
+      if (vd != null) {
+        req.headers.set('X-Goog-Visitor-Id', vd);
       }
       req.add(utf8.encode(jsonEncode(body)));
       final res = await req.close().timeout(const Duration(seconds: 15));
@@ -255,12 +345,15 @@ class InnertubePlayer {
       }
       final data = jsonDecode(text) as Map<String, dynamic>;
 
-      final vd = (data['responseContext'] as Map?)?['visitorData'] as String?;
-      if (vd != null && vd.isNotEmpty && vd != _visitorData) {
-        _visitorData = vd;
-        // Session changed: GVS token must be bound to the new visitorData,
-        // for every client (IOS/ANDROID URLs 403 past ~1 MB without pot=).
-        gvsToken = await PoTokenService.instance.mint(vd);
+      // Never adopt a mobile/TV response's visitorData into the web
+      // session; only session clients may refresh it.
+      final respVd =
+          (data['responseContext'] as Map?)?['visitorData'] as String?;
+      if (client.needsVisitorData &&
+          respVd != null &&
+          respVd.isNotEmpty &&
+          respVd.length < 100) {
+        _visitorData = respVd;
       }
 
       final status = (data['playabilityStatus'] as Map?)?['status'] as String?;
@@ -268,9 +361,17 @@ class InnertubePlayer {
         final reason =
             (data['playabilityStatus'] as Map?)?['reason'] as String?;
         debugPrint('InnertubePlayer: ${client.name} status=$status $reason');
-        if (client.webFamily &&
-            (reason?.toLowerCase().contains('bot') ?? false)) {
+        final botCheck = reason?.toLowerCase().contains('bot') ?? false;
+        if (client.webFamily && botCheck) {
           PoTokenService.instance.invalidate();
+        }
+        // Stale session: refresh visitorData once and retry this client.
+        if (client.needsVisitorData &&
+            botCheck &&
+            !retriedWithFreshSession) {
+          await _ensureVisitorData(refresh: true);
+          return await _fetchCandidates(videoId, client,
+              retriedWithFreshSession: true);
         }
         return const [];
       }
@@ -334,12 +435,14 @@ class InnertubePlayer {
     }
   }
 
-  String _clientId(String name) => switch (name) {
+  // VISIONOS has no confirmed numeric id; omitting the header works
+  // (verified live), a wrong id may not.
+  String? _clientId(String name) => switch (name) {
     'WEB_REMIX' => '67',
     'ANDROID_VR' => '28',
     'IOS' => '5',
     'TVHTML5_SIMPLY_EMBEDDED_PLAYER' => '85',
     'ANDROID' => '3',
-    _ => '1',
+    _ => null,
   };
 }
