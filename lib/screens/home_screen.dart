@@ -31,6 +31,7 @@ import '../services/taste_profile_service.dart';
 import '../utils/duration_formatter.dart';
 import '../widgets/online_section_error_widget.dart';
 import '../widgets/track_action_menu.dart';
+import '../widgets/audio_permission_flow.dart';
 import '../core/widgets/user_avatar.dart';
 import '../widgets/avatar_picker_sheet.dart';
 import 'search_screen.dart';
@@ -867,6 +868,17 @@ class _HomeScreenState extends State<HomeScreen>
     } else if (state == AppLifecycleState.resumed && _wasBackgrounded) {
       _wasBackgrounded = false;
       _refreshOnlineContentOnResume();
+      // User may have just granted audio access in system Settings:
+      // pick it up without an app restart (check only, never prompt
+      // from a resume path).
+      if (!_hasPermission) {
+        AudioScannerService.instance.checkPermissions().then((granted) {
+          if (granted && mounted) {
+            setState(() => _hasPermission = true);
+            _checkFirstRunAndScan();
+          }
+        });
+      }
     }
   }
 
@@ -1821,7 +1833,9 @@ class _HomeScreenState extends State<HomeScreen>
     setState(() => _isLoading = true);
     try {
       final scanner = AudioScannerService.instance;
-      final perm = await scanner.requestPermissions();
+      // Explicit Grant/Rescan tap: explain + ask Android again even
+      // after a previous denial; Settings fallback if blocked.
+      final perm = await ensureAudioPermission(context);
       List<Track> tracks = [];
       if (perm) {
         await scanner.scan(isRescan: true);

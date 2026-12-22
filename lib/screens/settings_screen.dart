@@ -24,6 +24,7 @@ import '../widgets/genre_selector_grid.dart';
 import '../widgets/storage_insights_sheet.dart';
 import '../widgets/storage_folder_picker.dart';
 import '../widgets/avatar_picker_sheet.dart';
+import '../widgets/audio_permission_flow.dart';
 import '../core/widgets/user_avatar.dart';
 import 'car_mode_screen.dart';
 import 'equalizer_screen.dart';
@@ -1517,7 +1518,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               showDivider: resetMatch || optMatch || exportMatch || importMatch || historyMatch,
                               onTap: () async {
                                 final scanner = AudioScannerService.instance;
-                                final perm = await scanner.requestPermissions();
+                                final perm =
+                                    await ensureAudioPermission(context);
                                 if (perm) {
                                   scanner.scan(isRescan: true);
                                   if (context.mounted) {

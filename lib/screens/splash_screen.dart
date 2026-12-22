@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../core/constants/app_typography.dart';
 import '../core/widgets/themed_icon.dart';
 import '../services/audio_scanner_service.dart';
+import '../widgets/audio_permission_flow.dart';
 import '../services/user_preferences_service.dart';
 import 'genre_onboarding_screen.dart';
 import 'main_navigation.dart';
@@ -125,9 +126,11 @@ class _SplashScreenState extends State<SplashScreen>
     HapticFeedback.mediumImpact();
 
     try {
-      final granted = await AudioScannerService.instance
-          .requestPermissions()
-          .timeout(const Duration(seconds: 30), onTimeout: () => false);
+      // Splash card already explains; still re-ask after a previous
+      // denial and offer Settings if Android has blocked the prompt.
+      final granted = await ensureAudioPermission(context,
+              explainFirst: false)
+          .timeout(const Duration(minutes: 6), onTimeout: () => false);
       if (granted) {
         // Kick off background scan immediately so files are fetched while user transitions
         unawaited(Future<void>.delayed(const Duration(seconds: 3),

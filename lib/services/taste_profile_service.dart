@@ -25,7 +25,15 @@ class TasteProfileService {
   static const String _key = 'sm_taste_profile_v1';
 
   /// Scores decay so recent taste wins over old habits.
-  static const double _decayPerDay = 0.985;
+  // Fast decay (half-life ~8 days): one song must never own the feed
+  // for weeks. Recent, repeated listening is what should count.
+  static const double _decayPerDay = 0.92;
+
+  // Hard caps so no single artist/genre/keyword can dominate ranking,
+  // however often it is played in one sitting.
+  static const double _artistCap = 6.0;
+  static const double _genreCap = 10.0;
+  static const double _keywordCap = 4.0;
 
   final Map<String, double> _artists = {};
   final Map<String, double> _genres = {};
@@ -37,7 +45,9 @@ class TasteProfileService {
   Future<void>? _loading;
   Timer? _saveTimer;
 
-  bool get hasProfile => _eventCount >= 3 || _artists.isNotEmpty || _genres.isNotEmpty;
+  // One play is not a profile. Until a few real signals exist the
+  // feed stays general (Bollywood + Pakistani trending mix).
+  bool get hasProfile => _eventCount >= 3;
   bool get isColdStart => !hasProfile;
   int get eventCount => _eventCount;
   List<String> get recentSearches => List.unmodifiable(_recentSearches);
@@ -75,6 +85,11 @@ class TasteProfileService {
           _lastDecayMs = (decoded['lastDecay'] as num?)?.toInt() ?? 0;
         }
       }
+      // Migrate profiles written before caps existed: an artist that
+      // ballooned from a single play is pulled back to the cap.
+      _clampMap(_artists, _artistCap);
+      _clampMap(_genres, _genreCap);
+      _clampMap(_keywords, _keywordCap);
       _applyDecay();
     } catch (e) {
       debugPrint('TasteProfile load error: $e');
@@ -91,6 +106,10 @@ class TasteProfileService {
     }
   }
 
+  void _clampMap(Map<String, double> map, double cap) {
+    map.updateAll((_, v) => v.clamp(-cap, cap));
+  }
+
   void _applyDecay() {
     final now = DateTime.now().millisecondsSinceEpoch;
     if (_lastDecayMs == 0) {
@@ -98,7 +117,7 @@ class TasteProfileService {
       return;
     }
     final days = (now - _lastDecayMs) / Duration.millisecondsPerDay;
-    if (days < 1) return;
+    if (days <= 0) return;
     final factor = math.pow(_decayPerDay, days).toDouble();
     for (final map in [_artists, _genres, _keywords]) {
       map.updateAll((_, v) => v * factor);
@@ -163,10 +182,11 @@ class TasteProfileService {
     return found.take(8).toList();
   }
 
-  void _bump(Map<String, double> map, String key, double delta) {
+  void _bump(Map<String, double> map, String key, double delta,
+      {double cap = 60.0}) {
     final k = key.trim().toLowerCase();
     if (k.isEmpty || k == 'unknown artist' || k == 'unknown') return;
-    map[k] = ((map[k] ?? 0) + delta).clamp(-20.0, 60.0);
+    map[k] = ((map[k] ?? 0) + delta).clamp(-cap, cap);
     if (map.length > 300) {
       final sorted = _sorted(map);
       final keep = sorted.take(200).map((e) => e.key).toSet();
@@ -181,12 +201,22 @@ class TasteProfileService {
     required double weight,
   }) {
     if (weight == 0) return;
-    _bump(_artists, artist, weight * 1.6);
-    if (genre != null && genre.isNotEmpty && genre != 'Online') {
-      _bump(_genres, genre, weight * 1.2);
+    // Every new signal mildly decays the old profile, so listening to
+    // other artists actively dilutes a previously dominant one.
+    for (final map in [_artists, _genres, _keywords]) {
+      map.updateAll((_, v) => v * 0.98);
     }
-    for (final kw in _extractKeywords('$title $artist')) {
-      _bump(_keywords, kw, weight * 0.35);
+    _bump(_artists, artist, weight * 1.0, cap: _artistCap);
+    if (genre != null && genre.isNotEmpty && genre != 'Online') {
+      _bump(_genres, genre, weight * 1.0, cap: _genreCap);
+    }
+    // Learn style words from the title only — never the artist's own
+    // name as a keyword, or it double-boosts that artist everywhere.
+    final artistTokens =
+        artist.toLowerCase().split(RegExp(r'[^a-z0-9]+')).toSet();
+    for (final kw in _extractKeywords(title)) {
+      if (artistTokens.contains(kw)) continue;
+      _bump(_keywords, kw, weight * 0.25, cap: _keywordCap);
     }
     _eventCount++;
     _scheduleSave();
@@ -260,14 +290,16 @@ class TasteProfileService {
     // A search is intent: learn its keywords, and if it names a known
     // artist/genre, boost that directly.
     for (final kw in _extractKeywords(q)) {
-      _bump(_keywords, kw, 0.8);
+      _bump(_keywords, kw, 0.5, cap: _keywordCap);
     }
     final lower = q.toLowerCase();
     for (final artist in _artists.keys.toList()) {
-      if (lower.contains(artist)) _bump(_artists, artist, 1.5);
+      if (lower.contains(artist)) {
+        _bump(_artists, artist, 0.6, cap: _artistCap);
+      }
     }
     for (final genre in _genres.keys.toList()) {
-      if (lower.contains(genre)) _bump(_genres, genre, 1.5);
+      if (lower.contains(genre)) _bump(_genres, genre, 0.6, cap: _genreCap);
     }
     _eventCount++;
     _scheduleSave();
@@ -279,9 +311,9 @@ class TasteProfileService {
     if (genres.isEmpty) return;
     await ensureLoaded();
     for (final g in genres) {
-      _bump(_genres, g, 4.0);
+      _bump(_genres, g, 3.0, cap: _genreCap);
       for (final kw in _extractKeywords(g)) {
-        _bump(_keywords, kw, 0.6);
+        _bump(_keywords, kw, 0.6, cap: _keywordCap);
       }
     }
     _eventCount += genres.length;
@@ -290,24 +322,37 @@ class TasteProfileService {
 
   // ── Scoring / ranking ───────────────────────────────────────────────
 
+  /// Saturating contribution: weight 2 (one finished play) nudges,
+  /// weight 6 (repeated listening) helps — neither can bury the
+  /// trending/source boost or every other artist in the pool.
+  double _saturate(double weight, double max) {
+    if (weight <= 0) return weight.clamp(-max, 0.0);
+    return max * (1 - math.exp(-weight / 3.0));
+  }
+
   double scoreFor({required String title, required String artist, String? genre}) {
     if (isColdStart) return 0;
     double score = 0;
-    score += (_artists[artist.trim().toLowerCase()] ?? 0) * 3.0;
-    // Partial artist match (collabs, "Arijit Singh & Shilpa Rao", channel names)
-    final artistLower = artist.toLowerCase();
-    for (final e in topArtists.take(10)) {
-      if (e.key.length >= 4 && artistLower.contains(e.key)) {
-        score += e.value * 1.5;
-        break;
+    final artistLower = artist.trim().toLowerCase();
+    final exact = _artists[artistLower];
+    if (exact != null) {
+      score += _saturate(exact, 4.0);
+    } else {
+      // Partial artist match (collabs, channel names) — only when there
+      // is no exact match, never stacked on top of it.
+      for (final e in topArtists.take(10)) {
+        if (e.key.length >= 4 && artistLower.contains(e.key)) {
+          score += _saturate(e.value, 2.0);
+          break;
+        }
       }
     }
     if (genre != null) {
-      score += (_genres[genre.trim().toLowerCase()] ?? 0) * 2.0;
+      score += _saturate(_genres[genre.trim().toLowerCase()] ?? 0, 2.5);
     }
     final text = '$title $artist'.toLowerCase();
     for (final kw in _extractKeywords(text)) {
-      score += (_keywords[kw] ?? 0) * 0.5;
+      score += _saturate(_keywords[kw] ?? 0, 0.6);
     }
     return score;
   }
@@ -328,33 +373,73 @@ class TasteProfileService {
       return MapEntry(t, taste + sourceBoost + jitter);
     }).toList()
       ..sort((a, b) => b.value.compareTo(a.value));
-    return scored.map((e) => e.key).toList();
+
+    // Diversity re-rank: each already-picked track by the same artist
+    // penalises the next one, so a section is a mix of singers even
+    // when one artist scores highest. Nothing is dropped — repeats
+    // are only pushed down, and a genuinely single-artist pool still
+    // returns in score order.
+    String artistKey(String artist) => artist
+        .toLowerCase()
+        .split(RegExp(r'\s*(?:&|,| x | feat\.?| ft\.?|\(|\|)\s*'))
+        .first
+        .trim();
+    final picked = <OnlineSearchResult>[];
+    final remaining = List.of(scored);
+    final pickedByArtist = <String, int>{};
+    while (remaining.isNotEmpty) {
+      var bestIndex = 0;
+      var bestAdjusted = double.negativeInfinity;
+      for (var i = 0; i < remaining.length; i++) {
+        final repeats = pickedByArtist[artistKey(remaining[i].key.artist)] ?? 0;
+        final adjusted = remaining[i].value - repeats * 3.5;
+        if (adjusted > bestAdjusted) {
+          bestAdjusted = adjusted;
+          bestIndex = i;
+        }
+      }
+      final chosen = remaining.removeAt(bestIndex).key;
+      picked.add(chosen);
+      final key = artistKey(chosen.artist);
+      pickedByArtist[key] = (pickedByArtist[key] ?? 0) + 1;
+    }
+    return picked;
   }
 
-  /// Queries that fetch more of what the user loves: top artists first,
-  /// then top genres / recent searches.
+  /// Queries for the personalized pools. Always anchored in the
+  /// Bollywood + Pakistani trending mix (the app's audience); a
+  /// favourite artist earns ONE "similar artists" query only after
+  /// repeated listening — one play never turns the home feed into
+  /// that singer's discography. Empty = no real signal yet, caller
+  /// falls back to preferred/selected genres.
   List<String> personalizedQueries({int max = 4}) {
-    final queries = <String>[];
-    for (final e in topArtists.take(2)) {
-      queries.add('${_titleCase(e.key)} songs');
-    }
-    for (final e in topGenres.take(2)) {
-      queries.add('${_titleCase(e.key)} songs latest');
-    }
-    if (queries.length < max && _recentSearches.isNotEmpty) {
-      queries.add(_recentSearches.first);
-    }
+    final artist = becauseArtist;
+    final genre = topGenreLabel;
+    if (artist == null && genre == null) return const [];
+    final queries = <String>[
+      'trending Pakistani and Indian hit songs latest',
+      if (artist != null)
+        '$artist songs similar artists'
+      else
+        '$genre songs latest',
+      'new Pakistani songs trending latest',
+      'latest Bollywood songs trending',
+    ];
     return queries.take(max).toList();
   }
 
+  /// Only after repeated listening (roughly 3+ finished plays), so
+  /// "Because you listened to X" is earned, not triggered by one song.
   String? get becauseArtist {
     final top = topArtists;
-    return top.isEmpty ? null : _titleCase(top.first.key);
+    if (top.isEmpty || _eventCount < 5 || top.first.value < 4.5) return null;
+    return _titleCase(top.first.key);
   }
 
   String? get topGenreLabel {
     final top = topGenres;
-    return top.isEmpty ? null : _titleCase(top.first.key);
+    if (top.isEmpty || top.first.value < 3.0) return null;
+    return _titleCase(top.first.key);
   }
 
   String _titleCase(String s) => s

@@ -18,6 +18,21 @@ import '../repositories/audio_repository.dart';
 import '../utils/song_heuristics.dart';
 import 'notification_service.dart';
 
+/// Where the audio/files permission stands, so the UI can choose
+/// between asking again and sending the user to system Settings.
+enum AudioPermissionState {
+  granted,
+
+  /// Never asked, or denied once — Android will still show the
+  /// system prompt, so an explicit Grant tap must re-request it.
+  denied,
+
+  /// Denied with "don't ask again" (or denied repeatedly): Android
+  /// will NOT show the prompt again; only App Settings can grant it.
+  permanentlyDenied,
+  restricted,
+}
+
 /// Progress state emitted during device audio scanning.
 class ScanProgress {
   final int totalCount;
@@ -257,11 +272,51 @@ class AudioScannerService extends ChangeNotifier {
     return false;
   }
 
+  /// Current permission state without prompting.
+  ///
+  /// Only one of audio/storage is the real, requestable permission on
+  /// a given Android version (audio on 13+, storage below); the other
+  /// reports denied/permanently-denied without ever prompting. So
+  /// permanent denial requires BOTH to be permanently denied —
+  /// otherwise a single denial of the real permission would look
+  /// permanent and the app would never ask again.
+  Future<AudioPermissionState> permissionState() async {
+    if (await checkPermissions()) return AudioPermissionState.granted;
+    PermissionStatus? audio;
+    PermissionStatus? storage;
+    try {
+      audio = await Permission.audio.status;
+    } catch (_) {}
+    try {
+      storage = await Permission.storage.status;
+    } catch (_) {}
+    if (audio == PermissionStatus.restricted ||
+        storage == PermissionStatus.restricted) {
+      return AudioPermissionState.restricted;
+    }
+    if (audio == PermissionStatus.permanentlyDenied &&
+        storage == PermissionStatus.permanentlyDenied) {
+      return AudioPermissionState.permanentlyDenied;
+    }
+    return AudioPermissionState.denied;
+  }
+
   /// Requests required storage and media permissions for the device's Android version.
+  /// Safe to call again after a denial: if Android can still prompt,
+  /// it does; if permanently denied it returns false immediately
+  /// instead of hammering every permission in sequence.
   Future<bool> requestPermissions() async {
     if (await checkPermissions()) {
       return true;
     }
+    if (await permissionState() ==
+        AudioPermissionState.permanentlyDenied) {
+      return false;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('sm_audio_permission_requested', true);
+    } catch (_) {}
 
     bool hasPermission = false;
 

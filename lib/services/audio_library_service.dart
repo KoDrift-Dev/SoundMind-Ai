@@ -12,6 +12,10 @@ class AudioLibraryService {
     return await _scanner.requestPermissions();
   }
 
+  /// Check-only, never prompts. Background/automatic paths use this;
+  /// prompting happens only from explicit Grant/Rescan taps.
+  Future<bool> hasPermissions() => _scanner.checkPermissions();
+
   /// Fetches verified Music tracks from the database.
   /// If database is empty on first launch, initiates smart audio scan.
   Future<List<Track>> fetchDeviceTracks() async {

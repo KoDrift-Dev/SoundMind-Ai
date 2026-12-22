@@ -385,7 +385,7 @@ class _SearchScreenState extends State<SearchScreen>
   Future<void> _loadDeviceTracks() async {
     try {
       final service = AudioLibraryService();
-      final perm = await service.requestPermissions();
+      final perm = await service.hasPermissions();
       if (perm) {
         final tracks = await service.fetchDeviceTracks();
         if (mounted) {
