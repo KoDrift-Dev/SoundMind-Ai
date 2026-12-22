@@ -172,8 +172,12 @@ class _FloatingMusicBubbleState extends State<FloatingMusicBubble>
                   if (isOverCross) {
                     // Dropped on cross: STOP MUSIC COMPLETELY & DISMISS
                     HapticFeedback.heavyImpact();
-                    await AudioPlayerService.instance.stopAndReset();
+                    // Unmount bubble first, stop player next frame:
+                    // doing both in one frame flashed black.
                     widget.onDismiss();
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      AudioPlayerService.instance.stopAndReset();
+                    });
                   } else {
                     // Snap to nearest screen edge (left or right)
                     _snapToEdge(screenSize, padding);

@@ -1200,7 +1200,9 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                   curve: Curves.easeOut,
                 );
               });
-              return StreamBuilder<SequenceState?>(
+              return ListenableBuilder(
+                listenable: AudioPlayerService.instance,
+                builder: (context, _) => StreamBuilder<SequenceState?>(
                 stream: AudioPlayerService.instance.player.sequenceStateStream,
                 builder: (context, snapshot) {
                   final service = AudioPlayerService.instance;
@@ -1277,10 +1279,10 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                               selectedTileColor: accentColor.withValues(alpha: 0.1),
                               leading: TrackArtwork(track: track, width: 48, height: 48, borderRadius: AppRadius.artwork / 2),
                               title: Text(track.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: isPlaying ? accentColor : textColor, fontFamily: AppTypography.bodyFont, fontWeight: FontWeight.w600)),
-                              subtitle: Text(track.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: secondaryTextColor, fontFamily: AppTypography.bodyFont)),
+                              subtitle: Text(track.isResolving ? 'Loading…' : track.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: secondaryTextColor, fontFamily: AppTypography.bodyFont)),
                               onTap: () {
                                 final freshList = AudioPlayerService.instance.currentPlaylist;
-                                final freshIndex = freshList.indexWhere((t) => t.id == track.id);
+                                final freshIndex = freshList.indexOf(track);
                                 if (freshIndex != -1) {
                                   AudioPlayerService.instance.player.seek(Duration.zero, index: freshIndex);
                                 }
@@ -1293,7 +1295,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                                     icon: Icon(Icons.close_rounded, color: isDark ? Colors.white54 : Colors.black45, size: 20),
                                     onPressed: () {
                                       final freshList = AudioPlayerService.instance.currentPlaylist;
-                                      final freshIndex = freshList.indexWhere((t) => t.id == track.id);
+                                      final freshIndex = freshList.indexOf(track);
                                       if (freshIndex != -1) {
                                         AudioPlayerService.instance.removeFromQueue(freshIndex);
                                       }
@@ -1312,6 +1314,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                     ],
                   );
                 }
+                ),
               );
             },
           ),
@@ -1388,12 +1391,11 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                     padding: const EdgeInsets.symmetric(vertical: 4),
                     children: [
                       _buildMenuTile(Icons.stop_circle_outlined, 'Stop Playback', () async {
-                        final nav = Navigator.of(this.context);
                         Navigator.pop(context);
                         await AudioPlayerService.instance.stopAndReset();
-                        if (mounted) {
-                          nav.pop();
-                        }
+                        // Player is a tab, not a route: popping again
+                        // would pop MainNavigation to a black screen.
+                        if (mounted) _handleBack();
                       }, isDark: isDark),
                       _buildMenuTile(Icons.playlist_play_rounded, 'Play Next', () {
                         AudioPlayerService.instance.insertNext(_currentTrack);
@@ -2157,7 +2159,7 @@ class _PlaylistSearchSheetState extends State<_PlaylistSearchSheet> {
                     contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
                     leading: TrackArtwork(track: track, width: 48, height: 48, borderRadius: AppRadius.artwork / 2),
                     title: Text(track.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: textColor, fontFamily: AppTypography.bodyFont, fontWeight: FontWeight.w600)),
-                    subtitle: Text(track.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: secondaryTextColor, fontFamily: AppTypography.bodyFont)),
+                    subtitle: Text(track.isResolving ? 'Loading…' : track.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: secondaryTextColor, fontFamily: AppTypography.bodyFont)),
                     onTap: () {
                       final realIndex = _allTracks.indexWhere((t) => t.id == track.id);
                       if (realIndex != -1) {

@@ -24,18 +24,14 @@ class DownloadService {
 
   static const int maxConcurrentDownloads = 3;
 
-  static const Map<String, String> _playbackHeaders = {
-    'User-Agent': 'com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip',
-    'Origin': 'https://www.youtube.com',
-  };
-
+  // No base headers: each stream URL must be fetched with exactly the
+  // issuing client's headers (a stray Origin/Android UA breaks it).
   final Dio _dio = Dio(
     BaseOptions(
       connectTimeout: const Duration(seconds: 30),
       receiveTimeout: const Duration(seconds: 45),
       responseType: ResponseType.stream,
       followRedirects: true,
-      headers: _playbackHeaders,
     ),
   );
 
@@ -606,6 +602,12 @@ class DownloadService {
 
       if (cancelToken.isCancelled) return;
 
+      if (expectedTotal != null &&
+          expectedTotal > 0 &&
+          task.bytesDownloaded < expectedTotal) {
+        throw Exception(
+            'Download incomplete (${task.bytesDownloaded}/$expectedTotal bytes)');
+      }
       // 5. Download complete -> Perform format conversion or finalization
       _cancelTokens.remove(task.videoId);
       _retryCounts.remove(task.videoId);
