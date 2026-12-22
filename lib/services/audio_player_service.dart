@@ -395,6 +395,12 @@ class AudioPlayerService extends ChangeNotifier {
           if (currentTrack != null) currentTrack!.artist,
           if (currentPlaylist.isNotEmpty) currentPlaylist.last.artist,
         },
+        titleOf: (c) => c.title,
+        avoidTitles: [
+          seedTitle,
+          if (currentTrack != null) currentTrack!.title,
+          ...currentPlaylist.map((t) => t.title),
+        ],
       );
       final placeholders = <Track>[];
       for (final candidate in toQueue) {

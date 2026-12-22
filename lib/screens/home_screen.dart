@@ -1686,6 +1686,7 @@ class _HomeScreenState extends State<HomeScreen>
         return;
       }
 
+      candidates = dedupeSameSongs(candidates, titleOf: (t) => t.title);
       candidates.shuffle();
       final first = candidates.first;
       // Spread artists so the queue is a mix, not one singer in a row.
@@ -1744,7 +1745,8 @@ class _HomeScreenState extends State<HomeScreen>
     final onlineAccent = OnlineTheme.accent(isDark);
     final first = mix.tracks.first;
     final remaining = spreadByArtist(
-      mix.tracks.skip(1).toList(),
+      dedupeSameSongs(mix.tracks.skip(1).toList(),
+          titleOf: (t) => t.title, avoidTitles: [first.title]),
       artistOf: (t) => t.artist,
       avoidFirstArtist: first.artist,
     );

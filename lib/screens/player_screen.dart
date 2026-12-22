@@ -1300,7 +1300,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                               selectedTileColor: accentColor.withValues(alpha: 0.1),
                               leading: TrackArtwork(track: track, width: 48, height: 48, borderRadius: AppRadius.artwork / 2),
                               title: Text(track.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: isPlaying ? accentColor : textColor, fontFamily: AppTypography.bodyFont, fontWeight: FontWeight.w600)),
-                              subtitle: Text(track.isResolving ? 'Loading…' : track.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: secondaryTextColor, fontFamily: AppTypography.bodyFont)),
+                              subtitle: Text(track.artist.isNotEmpty ? (track.isResolving ? '${track.artist} • Loading…' : track.artist) : (track.isResolving ? 'Loading…' : 'Unknown artist'), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: secondaryTextColor, fontFamily: AppTypography.bodyFont)),
                               onTap: () {
                                 final freshList = AudioPlayerService.instance.currentPlaylist;
                                 final freshIndex = freshList.indexOf(track);
@@ -2186,7 +2186,7 @@ class _PlaylistSearchSheetState extends State<_PlaylistSearchSheet> {
                     contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
                     leading: TrackArtwork(track: track, width: 48, height: 48, borderRadius: AppRadius.artwork / 2),
                     title: Text(track.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: textColor, fontFamily: AppTypography.bodyFont, fontWeight: FontWeight.w600)),
-                    subtitle: Text(track.isResolving ? 'Loading…' : track.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: secondaryTextColor, fontFamily: AppTypography.bodyFont)),
+                    subtitle: Text(track.artist.isNotEmpty ? (track.isResolving ? '${track.artist} • Loading…' : track.artist) : (track.isResolving ? 'Loading…' : 'Unknown artist'), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: secondaryTextColor, fontFamily: AppTypography.bodyFont)),
                     onTap: () {
                       final realIndex = _allTracks.indexWhere((t) => t.id == track.id);
                       if (realIndex != -1) {

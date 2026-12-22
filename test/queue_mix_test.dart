@@ -59,6 +59,30 @@ void main() {
     });
   });
 
+  group('same-song dedupe', () {
+    test('Afreen Afreen variants are one song', () {
+      expect(isSameSongTitle('Afreen Afreen', 'Afreen Afreen NEW Dance'), isTrue);
+      expect(isSameSongTitle('Afreen Afreen', 'Afreen Afreen | Official Video'), isTrue);
+      expect(isSameSongTitle('Afreen Afreen', 'x ~ Afreen Afreen anime'), isTrue);
+      expect(isSameSongTitle('Afreen Afreen', 'Kahani Suno 2.0'), isFalse);
+    });
+    test('queue excludes current variants and repeats, mixes artists', () {
+      final pool = [
+        const _Song('Afreen Afreen', 'Rahat Fateh Ali Khan'),
+        const _Song('Afreen Afreen NEW Dance', 'Someone'),
+        const _Song('Kahani Suno', 'Kaifi Khalil'),
+        const _Song('Kahani Suno 2.0', 'Kaifi Khalil'),
+        const _Song('Pasoori', 'Ali Sethi'),
+        const _Song('Tu Jhoom', 'Abida Parveen'),
+      ];
+      final picked = pickDiverseArtists(pool,
+          artistOf: (s) => s.artist, count: 3,
+          titleOf: (s) => s.title, avoidTitles: ['Afreen Afreen']);
+      expect(picked.map((s) => s.title),
+          ['Kahani Suno', 'Pasoori', 'Tu Jhoom']);
+    });
+  });
+
   group('spreadByArtist', () {
     test('no two consecutive songs by the same artist when avoidable', () {
       final items = [
