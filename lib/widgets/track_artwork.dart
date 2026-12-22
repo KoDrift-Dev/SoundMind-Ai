@@ -219,7 +219,21 @@ class _Placeholder extends StatelessWidget {
       height: height,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(borderRadius),
-        color: isDark ? const Color(0xFF1A2540) : const Color(0xFFE2E8F0),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: isDark
+              ? [const Color(0xFF24304F), const Color(0xFF141E38)]
+              : [const Color(0xFFE2E8F0), const Color(0xFFCBD5E1)],
+        ),
+      ),
+      // Icon, not an empty dark box, while artwork loads.
+      child: Center(
+        child: Icon(
+          Icons.music_note_rounded,
+          color: isDark ? Colors.lightBlueAccent : Colors.blueAccent,
+          size: (width < height ? width : height) * 0.35,
+        ),
       ),
     );
   }
@@ -298,13 +312,20 @@ class _OnlineArtwork extends StatefulWidget {
 class _OnlineArtworkState extends State<_OnlineArtwork> {
   int _idx = 0;
   List<String> get _candidates {
+    // mqdefault first: small/fast, so cards are not blank while a
+    // big hq image crawls in. Then the stored URL, then hq/default.
     final id = widget.onlineId;
-    final list = <String>[widget.url];
-    if (id != null && id.isNotEmpty) {
-      for (final name in ['hqdefault', 'mqdefault', 'default']) {
-        final u = 'https://i.ytimg.com/vi/$id/$name.jpg';
-        if (!list.contains(u)) list.add(u);
-      }
+    final list = <String>[];
+    void add(String u) {
+      if (u.isNotEmpty && !list.contains(u)) list.add(u);
+    }
+    if (id != null && id.isNotEmpty && !id.contains('___')) {
+      add('https://i.ytimg.com/vi/$id/mqdefault.jpg');
+    }
+    add(widget.url);
+    if (id != null && id.isNotEmpty && !id.contains('___')) {
+      add('https://i.ytimg.com/vi/$id/hqdefault.jpg');
+      add('https://i.ytimg.com/vi/$id/default.jpg');
     }
     return list;
   }

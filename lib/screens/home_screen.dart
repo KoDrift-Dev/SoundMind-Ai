@@ -170,18 +170,6 @@ class _OnlineMix {
   });
 }
 
-/// Thumbnail for an online track, derived from the video id when the
-/// stored/search thumbnail is missing (play-history entries often have
-/// a null thumbnailUrl, which left blank cards on the Online tab).
-String? _onlineThumbUrl(OnlineSearchResult track) {
-  final thumb = track.thumbnailUrl;
-  if (thumb != null && thumb.isNotEmpty) return thumb;
-  if (track.id.isNotEmpty && !track.id.contains('___')) {
-    return 'https://i.ytimg.com/vi/${track.id}/hqdefault.jpg';
-  }
-  return null;
-}
-
 /// Online artwork: mqdefault first (320px, loads fast on slow
 /// networks — hqdefault left cards blank while it crawled), then
 /// the stored thumbnail, then hq/default. A gradient + icon
@@ -5973,18 +5961,17 @@ class _HeroCarouselState extends State<_HeroCarousel> {
                           fit: StackFit.expand,
                           children: [
                             // Artwork / gif fallback / online image
-                            if (isOnline)
-                              (item.thumbnailUrl != null && item.thumbnailUrl!.isNotEmpty)
-                                  ? Image.network(
-                                      item.thumbnailUrl!,
-                                      width: double.infinity,
-                                      height: 220,
-                                      fit: BoxFit.cover,
-                                      gaplessPlayback: true,
-                                      errorBuilder: (_, __, ___) =>
-                                          Image.asset(gif, fit: BoxFit.cover),
-                                    )
-                                  : Image.asset(gif, fit: BoxFit.cover)
+                            if (isOnline && item.onlineTrack != null)
+                              // mq-first fallback chain + gradient/icon
+                              // placeholder: raw thumbnailUrl with no
+                              // loadingBuilder left this hero blank.
+                              _OnlineThumb(
+                                track: item.onlineTrack!,
+                                accentColor: onlineAccent,
+                                iconSize: 48,
+                              )
+                            else if (isOnline)
+                              Image.asset(gif, fit: BoxFit.cover)
                             else
                               TrackArtwork(
                                 track: item.localTrack!,
@@ -6319,18 +6306,14 @@ class _PopSongCardState extends State<_PopSongCard> {
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      if (isOnline)
-                        (widget.item.thumbnailUrl != null && widget.item.thumbnailUrl!.isNotEmpty)
-                            ? Image.network(
-                                widget.item.thumbnailUrl!,
-                                width: 118,
-                                height: 118,
-                                fit: BoxFit.cover,
-                                gaplessPlayback: true,
-                                errorBuilder: (_, __, ___) =>
-                                    Image.asset(widget.fallbackGif, fit: BoxFit.cover),
-                              )
-                            : Image.asset(widget.fallbackGif, fit: BoxFit.cover)
+                      if (isOnline && widget.item.onlineTrack != null)
+                        _OnlineThumb(
+                          track: widget.item.onlineTrack!,
+                          accentColor: onlineAccent,
+                          iconSize: 32,
+                        )
+                      else if (isOnline)
+                        Image.asset(widget.fallbackGif, fit: BoxFit.cover)
                       else
                         TrackArtwork(
                           track: widget.item.localTrack!,
@@ -6816,17 +6799,11 @@ class _MusicListSection extends StatelessWidget {
                               child: ClipRRect(
                                 borderRadius: BorderRadius.circular(10),
                                 child: isOnline
-                                    ? ((feedItem?.thumbnailUrl != null && feedItem!.thumbnailUrl!.isNotEmpty)
-                                        ? Image.network(
-                                            feedItem.thumbnailUrl!,
-                                            width: 46,
-                                            height: 46,
-                                            fit: BoxFit.cover,
-                                            gaplessPlayback: true,
-                                            errorBuilder: (_, _, _) => Container(
-                                              color: onlineAccent.withValues(alpha: 0.18),
-                                              child: Icon(Icons.cloud_rounded, color: onlineAccent, size: 20),
-                                            ),
+                                    ? (onlineTrack != null
+                                        ? _OnlineThumb(
+                                            track: onlineTrack,
+                                            accentColor: onlineAccent,
+                                            iconSize: 20,
                                           )
                                         : Container(
                                             color: onlineAccent.withValues(alpha: 0.18),

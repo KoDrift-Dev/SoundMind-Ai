@@ -15,15 +15,16 @@ import '../services/audio_scanner_service.dart';
 /// Ensures audio permission for an explicit user action (Grant
 /// Access, Rescan, splash Grant). Returns true when granted.
 ///
-/// [explainFirst] shows the rationale dialog before the system
-/// prompt — required after a previous denial, and good practice
-/// generally. Splash already explains on its own card, so it passes
-/// false and only gets the Settings fallback.
+/// The Grant/Rescan tap goes straight to the Android system prompt
+/// (READ_MEDIA_AUDIO) — no rationale dialog and no notification in
+/// between. [explainFirst] exists only for callers that explicitly
+/// want the rationale dialog first. Settings is offered only when
+/// Android has permanently locked the prompt.
 bool _permissionFlowActive = false;
 
 Future<bool> ensureAudioPermission(
   BuildContext context, {
-  bool explainFirst = true,
+  bool explainFirst = false,
 }) async {
   // One flow at a time: a second tap / stray caller while a dialog
   // or system prompt is up must not stack another dialog (stacked
@@ -43,7 +44,7 @@ Future<bool> ensureAudioPermission(
 
 Future<bool> _ensureAudioPermission(
   BuildContext context, {
-  bool explainFirst = true,
+  bool explainFirst = false,
 }) async {
   final scanner = AudioScannerService.instance;
   if (await scanner.checkPermissions()) return true;

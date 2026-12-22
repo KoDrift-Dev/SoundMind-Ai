@@ -274,28 +274,29 @@ class AudioScannerService extends ChangeNotifier {
 
   /// Current permission state without prompting.
   ///
-  /// Only one of audio/storage is the real, requestable permission on
-  /// a given Android version (audio on 13+, storage below); the other
-  /// reports denied/permanently-denied without ever prompting. So
-  /// permanent denial requires BOTH to be permanently denied —
-  /// otherwise a single denial of the real permission would look
-  /// permanent and the app would never ask again.
+  /// Permission.audio is the requestable permission on every Android
+  /// version we support (READ_MEDIA_AUDIO on 13+, mapped to storage
+  /// below). Its status alone decides: permission_handler reports
+  /// permanentlyDenied only after Android has locked the prompt
+  /// (denied with "don't ask again" / repeated denial), never after
+  /// a single denial. The old code also required Permission.storage
+  /// to be permanentlyDenied — storage is not even declared above
+  /// API 32 and never reached that state, so a locked prompt was
+  /// misread as a plain denial: Grant tap -> request() returned
+  /// instantly with no system prompt -> a "grant in App Settings"
+  /// notification instead of either the prompt or the Settings
+  /// explanation. That notification is gone; the explicit-tap flow
+  /// (audio_permission_flow) owns all user-facing messaging.
   Future<AudioPermissionState> permissionState() async {
     if (await checkPermissions()) return AudioPermissionState.granted;
     PermissionStatus? audio;
-    PermissionStatus? storage;
     try {
       audio = await Permission.audio.status;
     } catch (_) {}
-    try {
-      storage = await Permission.storage.status;
-    } catch (_) {}
-    if (audio == PermissionStatus.restricted ||
-        storage == PermissionStatus.restricted) {
+    if (audio == PermissionStatus.restricted) {
       return AudioPermissionState.restricted;
     }
-    if (audio == PermissionStatus.permanentlyDenied &&
-        storage == PermissionStatus.permanentlyDenied) {
+    if (audio == PermissionStatus.permanentlyDenied) {
       return AudioPermissionState.permanentlyDenied;
     }
     return AudioPermissionState.denied;
@@ -340,13 +341,10 @@ class AudioScannerService extends ChangeNotifier {
         hasPermission = await _audioQuery.permissionsStatus();
       } catch (_) {}
     }
-    if (!hasPermission) {
-      NotificationService.instance.add(
-        'Permission Required',
-        'Audio media access is needed to index your songs. Please grant permission in App Settings.',
-        type: 'error',
-      );
-    }
+    // No notification/banner here: a denied request is handled by
+    // the explicit-tap flow (snackbar, or Settings explanation when
+    // permanently denied). An OS heads-up "Permission Required"
+    // banner over Home is exactly what the user objected to.
     return hasPermission;
   }
 
