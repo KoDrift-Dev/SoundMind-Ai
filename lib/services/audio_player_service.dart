@@ -10,6 +10,7 @@ import '../models/track.dart';
 import '../repositories/audio_repository.dart';
 import 'equalizer_service.dart';
 import 'youtube_service.dart';
+import 'local_stream_proxy.dart';
 import 'taste_profile_service.dart';
 
 /// Supported Audio Boost levels, shown to the user as percentages.
@@ -42,6 +43,8 @@ class AudioPlayerService extends ChangeNotifier {
   // ignore: deprecated_member_use
   ConcatenatingAudioSource? _playlistSource;
   int? _resolvingTrackIndex;
+  final Set<String> _retriedOnlineIds = {};
+  Future<bool>? _recoveryInFlight;
 
   BaseAudioHandler? _audioHandler;
 
@@ -516,6 +519,7 @@ class AudioPlayerService extends ChangeNotifier {
       _playlistSource = ConcatenatingAudioSource(children: audioSources);
       _resolvingTrackIndex = null;
 
+      bool playing = false;
       try {
         hasUserStartedPlayback = true;
         // Pre-signal playWhenReady to ExoPlayer so audio starts immediately upon first buffer packets
@@ -524,17 +528,23 @@ class AudioPlayerService extends ChangeNotifier {
         await player.setAudioSource(_playlistSource!, initialIndex: idx);
         readySw.stop();
         debugPrint('AudioPlayerService [PROFILER]: ExoPlayer audio source prepared in ${readySw.elapsedMilliseconds}ms');
+        playing = true;
+        if (track.onlineId != null) _retriedOnlineIds.remove(track.onlineId);
         _persistCurrentQueue();
       } on PlayerException {
-        await _recoverFromLoadFailure(idx);
+        playing = await _recoverFromLoadFailure(idx);
+      } on PlayerInterruptedException {
+        // Superseded by a recovery/new load: use that result.
+        playing = await (_recoveryInFlight ?? Future.value(false));
       } catch (e) {
         debugPrint('AudioPlayerService: failed to play hydrated stream: $e');
         track.resolutionError = 'Failed to load audio stream';
       }
       notifyListeners();
 
-      // Automatically enable and kick off auto-next if this is an online track
-      if (track.onlineId != null && track.onlineId!.isNotEmpty) {
+      // Only start auto-next if this track really started (don't chain
+      // more 403s when the seed track itself failed to play).
+      if (playing && track.onlineId != null && track.onlineId!.isNotEmpty) {
         startAutoNextForOnlineTrack(
           seedTrackId: track.onlineId!,
           title: track.title,
@@ -875,21 +885,65 @@ class AudioPlayerService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _recoverFromLoadFailure(int failedIndex) async {
+  /// Shares one in-flight recovery between the playbackEventStream error
+  /// listener and the `on PlayerException` handlers (they fire for the same
+  /// error, and two parallel setAudioSource calls interrupt each other).
+  /// Returns true only if the failed track was re-loaded with a fallback URL.
+  Future<bool> _recoverFromLoadFailure(int failedIndex) {
+    final inFlight = _recoveryInFlight;
+    if (inFlight != null) return inFlight;
+    final f = _doRecoverFromLoadFailure(failedIndex).whenComplete(() {
+      _recoveryInFlight = null;
+    });
+    _recoveryInFlight = f;
+    return f;
+  }
+
+  Future<bool> _doRecoverFromLoadFailure(int failedIndex) async {
+    final resumePos = player.position;
     if (failedIndex >= 0 && failedIndex < currentPlaylist.length) {
       final failedTrack = currentPlaylist[failedIndex];
-      final isOnline = failedTrack.onlineId != null ||
+      final onlineId = failedTrack.onlineId;
+      final isOnline = onlineId != null ||
           (failedTrack.filePath != null &&
               failedTrack.filePath!.startsWith('http'));
+      if (isOnline &&
+          onlineId != null &&
+          onlineId.isNotEmpty &&
+          !_retriedOnlineIds.contains(onlineId)) {
+        _retriedOnlineIds.add(onlineId);
+        debugPrint(
+            'AudioPlayerService: ExoPlayer load failed for $onlineId, retrying once with fallback stream...');
+        final fallbackUrl = await YoutubeService.instance
+            .resolveAudioStreamFallback(onlineId,
+                failedUrl: failedTrack.filePath);
+        if (fallbackUrl != null && fallbackUrl.isNotEmpty) {
+          failedTrack.filePath = fallbackUrl;
+          failedTrack.resolutionError = null;
+          final audioSources = currentPlaylist.map(_createAudioSource).toList();
+          // ignore: deprecated_member_use
+          _playlistSource = ConcatenatingAudioSource(children: audioSources);
+          try {
+            await player.setAudioSource(_playlistSource!,
+                initialIndex: failedIndex, initialPosition: resumePos);
+            player.play();
+            notifyListeners();
+            return true;
+          } catch (e) {
+            debugPrint(
+                'AudioPlayerService: Fallback stream also failed for $onlineId: $e');
+          }
+        }
+      }
       if (isOnline && currentPlaylist.length == 1) {
         failedTrack.isResolving = false;
         failedTrack.resolutionError =
             'Stream failed to play (403 or network error). Tap Retry.';
         notifyListeners();
-        return;
+        return false;
       }
     }
-    if (_playlistSource == null) return;
+    if (_playlistSource == null) return false;
     // Try at most one next track to avoid cascading 403/timeout loops across
     // the entire queue.
     final nextIdx = failedIndex + 1;
@@ -905,23 +959,30 @@ class AudioPlayerService extends ChangeNotifier {
         }
       }
     }
+    return false;
   }
 
   AudioSource _createAudioSource(Track track) {
     final isOnline = track.filePath != null && track.filePath!.startsWith('http');
-    final uri = isOnline
-        ? Uri.parse(track.filePath!)
-        : Uri.file(track.filePath ?? '');
-
-    // Online (YouTube-sourced) tracks MUST send the exact headers (especially
-    // User-Agent) matching the YoutubeApiClient that generated the stream URL,
-    // or YouTube's CDN rejects the playback request with 403.
+    if (isOnline) {
+      final url = track.filePath!;
+      final headers = YoutubeService.instance.headersForUrl(url);
+      final host = Uri.tryParse(url)?.host ?? '';
+      if (host.contains('googlevideo.com')) {
+        // ExoPlayer's own open-ended `Range: bytes=0-` request gets 403 from
+        // googlevideo even though the URL passes our bounded-range probe, so
+        // fetch through Dart in bounded chunks instead.
+        return YoutubeStreamAudioSource(url: url, headers: headers, tag: track);
+      }
+      return AudioSource.uri(
+        Uri.parse(url),
+        headers: headers,
+        tag: track,
+      );
+    }
     return AudioSource.uri(
-      uri,
+      Uri.file(track.filePath ?? ''),
       tag: track,
-      headers: isOnline
-          ? YoutubeService.instance.headersForUrl(track.filePath!)
-          : null,
     );
   }
 

@@ -383,6 +383,47 @@ class AudioScannerService extends ChangeNotifier {
     return future;
   }
 
+  /// Fast check against MediaStore to see if any new audio file exists that is
+  /// not yet in the local database. Runs [scan] only when new songs are found.
+  Future<bool> scanIfNewSongs() async {
+    if (isScanning) return false;
+    final hasPerm = await checkPermissions()
+        .timeout(const Duration(seconds: 5), onTimeout: () => false);
+    if (!hasPerm) return false;
+
+    try {
+      final songs = await _audioQuery
+          .querySongs(
+            ignoreCase: true,
+            orderType: OrderType.ASC_OR_SMALLER,
+            sortType: null,
+            uriType: UriType.EXTERNAL,
+          )
+          .timeout(const Duration(seconds: 15));
+
+      final existingMap = await AudioRepository.instance.getExistingTrackMap();
+      final knownPaths = existingMap.keys
+          .map((p) => p.replaceAll('\\', '/'))
+          .toSet();
+
+      final hasNew = songs.any((s) =>
+          s.data.isNotEmpty &&
+          !knownPaths.contains(s.data.replaceAll('\\', '/')));
+
+      if (!hasNew) {
+        debugPrint('AudioScannerService: No new songs detected; skipping scan.');
+        return false;
+      }
+
+      debugPrint('AudioScannerService: New songs detected; scanning.');
+      await scan(isRescan: false);
+      return true;
+    } catch (e) {
+      debugPrint('AudioScannerService: scanIfNewSongs error: $e');
+      return false;
+    }
+  }
+
   Future<void> _performScan({bool isRescan = false}) async {
     // Silent background scan: never prompt from here. Every user-facing
     // caller (splash grant, home rescan, settings, search) requests

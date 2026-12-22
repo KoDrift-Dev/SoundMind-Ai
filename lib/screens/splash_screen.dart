@@ -96,10 +96,15 @@ class _SplashScreenState extends State<SplashScreen>
           _needsPermission = true;
         });
       } else {
-        // Permission already granted: launch background scan and proceed
-        unawaited(Future<void>.delayed(const Duration(seconds: 3),
-            () => AudioScannerService.instance.scan().catchError((Object e) {
+        // Permission already granted: only scan if new songs exist on device
+        // (avoids full library scan on every hot restart / app launch).
+        unawaited(Future<void>.delayed(
+            const Duration(seconds: 2),
+            () => AudioScannerService.instance
+                    .scanIfNewSongs()
+                    .catchError((Object e) {
                   debugPrint('SplashScreen background scan error: $e');
+                  return false;
                 })));
         await Future.delayed(const Duration(milliseconds: 2200));
         if (!mounted) return;

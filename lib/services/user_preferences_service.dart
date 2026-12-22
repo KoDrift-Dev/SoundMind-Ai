@@ -53,16 +53,31 @@ class UserPreferencesService extends ChangeNotifier {
   /// Returns the list of genres the user selected during onboarding.
   List<String> getPreferredGenres() {
     try {
-      final raw = _prefs?.getString('preferred_genres');
-      if (raw != null && raw.isNotEmpty) {
-        final decoded = jsonDecode(raw);
-        if (decoded is List) {
-          final list = decoded.map((e) => e.toString().trim()).where((s) => s.isNotEmpty).toList();
-          if (list.isNotEmpty) return list;
+      final Object? raw = _prefs?.get('preferred_genres');
+      if (raw is List) {
+        return raw
+            .map((e) => e.toString().trim())
+            .where((s) => s.isNotEmpty)
+            .toList();
+      }
+      if (raw is String && raw.trim().isNotEmpty) {
+        final trimmed = raw.trim();
+        if (trimmed.startsWith('[')) {
+          final decoded = jsonDecode(trimmed);
+          if (decoded is List) {
+            return decoded
+                .map((e) => e.toString().trim())
+                .where((s) => s.isNotEmpty)
+                .toList();
+          }
+        } else {
+          return trimmed
+              .split(',')
+              .map((e) => e.trim())
+              .where((s) => s.isNotEmpty)
+              .toList();
         }
       }
-      final list = _prefs?.getStringList('preferred_genres');
-      if (list != null && list.isNotEmpty) return list;
     } catch (e) {
       debugPrint('Error getting preferred genres: $e');
     }

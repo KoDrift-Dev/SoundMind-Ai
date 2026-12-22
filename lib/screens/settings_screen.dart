@@ -2097,16 +2097,21 @@ class _CompactMusicPreferencesRowState extends State<_CompactMusicPreferencesRow
   Future<void> _loadPreferences() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString('preferred_genres');
-      if (raw != null && raw.isNotEmpty) {
-        final decoded = jsonDecode(raw);
-        if (decoded is List) {
-          _selectedGenres.addAll(decoded.map((e) => e.toString()));
+      final Object? raw = prefs.get('preferred_genres');
+      if (raw is List) {
+        _selectedGenres.addAll(raw.map((e) => e.toString()));
+      } else if (raw is String && raw.trim().isNotEmpty) {
+        final trimmed = raw.trim();
+        if (trimmed.startsWith('[')) {
+          final decoded = jsonDecode(trimmed);
+          if (decoded is List) {
+            _selectedGenres.addAll(decoded.map((e) => e.toString()));
+          }
+        } else {
+          _selectedGenres.addAll(
+            trimmed.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty),
+          );
         }
-      }
-      if (_selectedGenres.isEmpty) {
-        final list = prefs.getStringList('preferred_genres');
-        if (list != null) _selectedGenres.addAll(list);
       }
     } catch (_) {}
     if (mounted) setState(() => _isLoading = false);
