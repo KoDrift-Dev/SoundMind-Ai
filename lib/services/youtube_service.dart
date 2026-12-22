@@ -12,6 +12,7 @@ import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import '../online/models/online_search_result.dart';
 import '../utils/duration_formatter.dart';
+import 'innertube_player.dart';
 import 'innertube_search.dart';
 
 /// Custom [YoutubeHttpClient] with tuned socket timeouts, connection pooling,
@@ -891,6 +892,28 @@ class YoutubeService {
   final Map<String, _CachedStreamUrl> _streamCache = {};
   final Map<String, Map<String, String>> _urlHeaders = {};
   final Map<String, YoutubeApiClient> _urlClients = {};
+  final Map<String, String> _urlClientNames = {};
+
+  /// Primary resolver: direct InnerTube player + BotGuard PO token
+  /// (YMusic style). youtube_explode_dart below is only a fallback.
+  Future<String?> _resolveViaInnertube(String videoId,
+      {String? excludeClient}) async {
+    final stream = await InnertubePlayer.instance.resolve(
+      videoId,
+      excludeClient: excludeClient,
+      probe: (c) =>
+          _probeStreamUrl(c.url, c.headers, totalBytes: c.contentLength),
+    );
+    if (stream == null) return null;
+    _urlHeaders[stream.url] = stream.headers;
+    _urlClientNames[stream.url] = stream.clientName;
+    _streamCache[videoId] =
+        _CachedStreamUrl(stream.url, DateTime.now(), stream.headers);
+    unawaited(_persistStreamCache());
+    lastStreamFailureMessage = null;
+    lastStreamFailureIsNetwork = false;
+    return stream.url;
+  }
   final Map<String, Future<String?>> _streamInFlight = {};
 
   /// Prefer androidSdkless first (most reliable for direct ExoPlayer streaming),
@@ -1234,6 +1257,12 @@ class YoutubeService {
       _streamResolveStarted();
       final sw = Stopwatch()..start();
       try {
+        final innerUrl = await _resolveViaInnertube(videoId);
+        if (innerUrl != null) {
+          debugPrint(
+              'YoutubeService: $videoId innertube resolved in ${sw.elapsedMilliseconds}ms');
+          return innerUrl;
+        }
         final (_, client, url) = await _fetchVerifiedManifest(videoId);
         if (url != null && url.isNotEmpty && client != null) {
           final headers = _headersForClient(client);
@@ -1275,6 +1304,10 @@ class YoutubeService {
     }
     _streamResolveStarted();
     try {
+      final innerUrl = await _resolveViaInnertube(videoId,
+          excludeClient:
+              failedUrl != null ? _urlClientNames[failedUrl] : null);
+      if (innerUrl != null) return innerUrl;
       final (_, client, url) = await _fetchVerifiedManifest(
         videoId,
         preferMuxed: true,

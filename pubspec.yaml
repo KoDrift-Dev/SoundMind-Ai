@@ -32,6 +32,7 @@ dependencies:
   ffmpeg_kit_flutter_new: ^4.6.2
   firebase_core: ^4.14.0
   firebase_crashlytics: ^5.3.0
+  webview_flutter: ^4.10.0
 
 dev_dependencies:
   flutter_test:

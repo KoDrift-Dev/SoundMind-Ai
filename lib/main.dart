@@ -11,6 +11,8 @@ import 'services/audio_player_service.dart';
 import 'services/download/download_notification_service.dart';
 import 'services/equalizer_service.dart';
 import 'services/notification_service.dart';
+import 'services/po_token_service.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 import 'services/user_preferences_service.dart';
 
 /// The single AudioHandler instance for the whole app.
@@ -132,6 +134,25 @@ class _SoundMindAppState extends State<SoundMindApp>
           darkTheme: SoundMindTheme.data(isThemeOne: true),
           themeMode: isDark ? ThemeMode.dark : ThemeMode.light,
           home: const SplashScreen(),
+          builder: (context, child) => Stack(
+            children: [
+              ?child,
+              // Hidden BotGuard WebView for PO-token minting (1x1, invisible).
+              Positioned(
+                left: 0,
+                top: 0,
+                width: 1,
+                height: 1,
+                child: IgnorePointer(
+                  child: Opacity(
+                    opacity: 0,
+                    child: WebViewWidget(
+                        controller: PoTokenService.instance.controller),
+                  ),
+                ),
+              ),
+            ],
+          ),
         );
       },
     );
