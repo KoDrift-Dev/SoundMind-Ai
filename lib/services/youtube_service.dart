@@ -156,9 +156,9 @@ class YoutubeService {
     } catch (_) {}
   }
 
-  static const Duration _freshTtl = Duration(minutes: 10);
+  static const Duration _freshTtl = Duration(minutes: 45);
   static const Duration _staleTtl = Duration(hours: 6);
-  static const int _maxConcurrentSearches = 2;
+  static const int _maxConcurrentSearches = 1;
   static const String _diskCacheKey = 'yt_search_cache_v1';
 
   final Map<String, _CachedSearch> _searchCache = {};
@@ -1323,7 +1323,7 @@ class YoutubeService {
         if (InnertubePlayer.instance.inBotCooldown) {
           lastStreamFailureMessage =
               'YouTube is temporarily rate-limiting this connection. '
-              'Wait a minute and tap play again.';
+              'Wait a few minutes without tapping, then play again.';
           lastStreamFailureIsNetwork = true;
           debugPrint('YoutubeService: $videoId skipped explode fallback '
               '(bot cooldown)');
@@ -1557,7 +1557,7 @@ class _CachedStreamUrl {
 
   const _CachedStreamUrl(this.url, this.timestamp, this.headers);
 
-  bool get isValid => DateTime.now().difference(timestamp).inMinutes < 30;
+  bool get isValid => DateTime.now().difference(timestamp).inHours < 3;
 }
 
 class _CachedSearch {

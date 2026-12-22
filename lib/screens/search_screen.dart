@@ -2363,6 +2363,7 @@ class _SectionLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
         Container(
           width: 28,
@@ -2374,14 +2375,18 @@ class _SectionLabel extends StatelessWidget {
           child: Icon(icon, color: accentColor, size: 14),
         ),
         const SizedBox(width: 10),
-        Text(
+        Flexible(
+          child: Text(
           label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: TextStyle(
             fontFamily: AppTypography.displayFont,
             fontSize: 17,
             fontWeight: FontWeight.w800,
             color: _SC.primary(isDark),
             letterSpacing: -0.3,
+          ),
           ),
         ),
       ],

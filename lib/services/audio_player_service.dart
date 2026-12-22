@@ -313,7 +313,7 @@ class AudioPlayerService extends ChangeNotifier {
       }
     }
     _autoNextDeferTimer?.cancel();
-    _autoNextDeferTimer = Timer(const Duration(seconds: 10), () {
+    _autoNextDeferTimer = Timer(const Duration(seconds: 20), () {
       _checkAndReplenishAutoNext();
     });
   }

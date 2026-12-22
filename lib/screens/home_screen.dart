@@ -894,15 +894,15 @@ class _HomeScreenState extends State<HomeScreen>
     _loadTopTracks();
     // Stagger secondary Online tab preloads so startup doesn't flood the
     // network/VPN socket pool all at once.
-    Future.delayed(const Duration(milliseconds: 1500), () {
+    Future.delayed(const Duration(seconds: 6), () {
       if (mounted) _loadMixes();
     });
-    Future.delayed(const Duration(milliseconds: 2500), () {
+    Future.delayed(const Duration(seconds: 12), () {
       if (mounted) _loadSingles();
     });
     // Background collect: warm cache for the pages/genres the next
     // refresh will rotate to, so refresh/next feels instant.
-    Future.delayed(const Duration(seconds: 30), () {
+    Future.delayed(const Duration(seconds: 120), () {
       if (mounted) _prefetchNextFeedPages();
     });
   }
@@ -930,17 +930,17 @@ class _HomeScreenState extends State<HomeScreen>
                 page: page,
                 targetGenre: g),
       ];
-      for (final job in jobs.take(6)) {
+      for (final job in jobs.take(2)) {
         if (!mounted) return;
         await job();
-        await Future.delayed(const Duration(seconds: 2));
+        await Future.delayed(const Duration(seconds: 10));
       }
       if (mounted) {
         final thumbs = [..._featuredOnlinePool, ..._popularOnlinePool]
             .map((t) => t.thumbnailUrl)
             .whereType<String>()
             .where((u) => u.isNotEmpty)
-            .take(16);
+            .take(6);
         for (final u in thumbs) {
           if (!mounted) return;
           try {

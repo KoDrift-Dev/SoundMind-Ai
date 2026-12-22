@@ -265,6 +265,8 @@ class InnertubePlayer {
   final List<_ResolveJob> _resolveQueue = [];
   bool _resolveRunning = false;
   DateTime? _botCooldownUntil;
+  DateTime? _lastFlaggedAttemptAt;
+  int _flagStreak = 0;
   DateTime? _lastResolveStartedAt;
   bool _sawBotCheck = false;
 
@@ -272,8 +274,13 @@ class InnertubePlayer {
       _botCooldownUntil != null && DateTime.now().isBefore(_botCooldownUntil!);
 
   void _enterBotCooldown(String why) {
-    _botCooldownUntil = DateTime.now().add(const Duration(seconds: 90));
-    debugPrint('InnertubePlayer: bot cooldown 90s ($why)');
+    // Escalating cooldown: repeated taps/probes against a flagged IP
+    // only deepen the flag. 2m -> 5m -> 10m, reset on first success.
+    _flagStreak++;
+    _lastFlaggedAttemptAt = DateTime.now();
+    final mins = _flagStreak >= 3 ? 10 : (_flagStreak == 2 ? 5 : 2);
+    _botCooldownUntil = DateTime.now().add(Duration(minutes: mins));
+    debugPrint('InnertubePlayer: bot cooldown ${mins}m ($why)');
   }
 
   Future<InnertubeStream?> resolve(
@@ -313,7 +320,7 @@ class InnertubePlayer {
         // Pace resolve starts so back-to-back queue fills don't burst.
         final last = _lastResolveStartedAt;
         if (last != null) {
-          final wait = const Duration(milliseconds: 1500) -
+          final wait = Duration(seconds: job.background ? 4 : 2) -
               DateTime.now().difference(last);
           if (wait > Duration.zero) await Future.delayed(wait);
         }
@@ -333,7 +340,14 @@ class InnertubePlayer {
   Future<InnertubeStream?> _resolveLocked(_ResolveJob job) async {
     final videoId = job.videoId;
     final probe = job.probe;
-    // During cooldown a foreground tap still gets ONE calm VISIONOS try.
+    // During cooldown, taps inside 90s of the last flagged attempt fail
+    // fast WITHOUT any network request; after that, one calm try.
+    if (inBotCooldown && _lastFlaggedAttemptAt != null &&
+        DateTime.now().difference(_lastFlaggedAttemptAt!) <
+            const Duration(seconds: 90)) {
+      debugPrint('InnertubePlayer: cooldown wait, not hammering $videoId');
+      return null;
+    }
     final clients = inBotCooldown
         ? _clients.where((c) => c.name == 'VISIONOS').toList()
         : _clients;
@@ -344,7 +358,7 @@ class InnertubePlayer {
         var candidates = await _fetchCandidates(videoId, client);
         var probed = 0;
         for (final c in candidates) {
-          if (probed >= 2) break; // 2 probes/client is enough signal
+          if (probed >= 1) break; // 1 probe/client: fewer requests on a flagged IP
           probed++;
           if (await probe(c)) {
             debugPrint(
@@ -352,6 +366,7 @@ class InnertubePlayer {
               'br=${c.bitrate} pot=${c.url.contains('pot=')}',
             );
             _botCooldownUntil = null;
+            _flagStreak = 0;
             return c;
           }
           debugPrint(
@@ -372,11 +387,12 @@ class InnertubePlayer {
               _sawBotCheck = false;
               candidates = await _fetchCandidates(videoId, client,
                   retriedWithFreshSession: true);
-              for (final c in candidates.take(2)) {
+              for (final c in candidates.take(1)) {
                 if (await probe(c)) {
                   debugPrint('InnertubePlayer: verified VISIONOS '
                       '(fresh session) itag=${c.itag}');
                   _botCooldownUntil = null;
+                  _flagStreak = 0;
                   return c;
                 }
               }
