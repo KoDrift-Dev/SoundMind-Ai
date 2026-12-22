@@ -19,7 +19,29 @@ import '../services/audio_scanner_service.dart';
 /// prompt — required after a previous denial, and good practice
 /// generally. Splash already explains on its own card, so it passes
 /// false and only gets the Settings fallback.
+bool _permissionFlowActive = false;
+
 Future<bool> ensureAudioPermission(
+  BuildContext context, {
+  bool explainFirst = true,
+}) async {
+  // One flow at a time: a second tap / stray caller while a dialog
+  // or system prompt is up must not stack another dialog (stacked
+  // permission dialogs are a crash trigger on some OEM builds).
+  if (_permissionFlowActive) return false;
+  _permissionFlowActive = true;
+  try {
+    return await _ensureAudioPermission(context,
+        explainFirst: explainFirst);
+  } catch (e) {
+    debugPrint('ensureAudioPermission error: $e');
+    return false;
+  } finally {
+    _permissionFlowActive = false;
+  }
+}
+
+Future<bool> _ensureAudioPermission(
   BuildContext context, {
   bool explainFirst = true,
 }) async {
@@ -65,6 +87,7 @@ Future<bool> ensureAudioPermission(
 Future<bool?> _showExplainDialog(BuildContext context) {
   return showDialog<bool>(
     context: context,
+    useRootNavigator: true,
     builder: (ctx) => AlertDialog(
       title: const Text('Allow access to your music?'),
       content: const Text(
@@ -94,8 +117,10 @@ Future<bool> _settingsFallback(
   BuildContext context,
   AudioScannerService scanner,
 ) async {
+  if (!context.mounted) return false;
   final openSettings = await showDialog<bool>(
     context: context,
+    useRootNavigator: true,
     builder: (ctx) => AlertDialog(
       title: const Text('Permission blocked'),
       content: const Text(

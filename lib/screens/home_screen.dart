@@ -182,17 +182,49 @@ String? _onlineThumbUrl(OnlineSearchResult track) {
   return null;
 }
 
-/// Online artwork with hq -> mq fallback chain and a gradient
-/// placeholder, so a card never renders as an empty box.
-class _OnlineThumb extends StatelessWidget {
+/// Online artwork: mqdefault first (320px, loads fast on slow
+/// networks — hqdefault left cards blank while it crawled), then
+/// the stored thumbnail, then hq/default. A gradient + icon
+/// placeholder shows while loading and on error, so a card is
+/// never an empty dark box.
+class _OnlineThumb extends StatefulWidget {
   final OnlineSearchResult track;
   final Color accentColor;
   final double iconSize;
   const _OnlineThumb({required this.track, required this.accentColor, this.iconSize = 24});
+  @override
+  State<_OnlineThumb> createState() => _OnlineThumbState();
+}
+
+class _OnlineThumbState extends State<_OnlineThumb> {
+  int _idx = 0;
+
+  List<String> get _candidates {
+    final track = widget.track;
+    final list = <String>[];
+    void add(String? u) {
+      if (u != null && u.isNotEmpty && !list.contains(u)) list.add(u);
+    }
+    if (track.id.isNotEmpty && !track.id.contains('___')) {
+      add('https://i.ytimg.com/vi/${track.id}/mqdefault.jpg');
+    }
+    add(track.thumbnailUrl);
+    if (track.id.isNotEmpty && !track.id.contains('___')) {
+      add('https://i.ytimg.com/vi/${track.id}/hqdefault.jpg');
+      add('https://i.ytimg.com/vi/${track.id}/default.jpg');
+    }
+    return list;
+  }
+
+  @override
+  void didUpdateWidget(covariant _OnlineThumb old) {
+    super.didUpdateWidget(old);
+    if (old.track.id != widget.track.id) _idx = 0;
+  }
 
   @override
   Widget build(BuildContext context) {
-    final url = _onlineThumbUrl(track);
+    final accentColor = widget.accentColor;
     Widget placeholder() => Container(
           decoration: BoxDecoration(
             gradient: LinearGradient(
@@ -204,22 +236,24 @@ class _OnlineThumb extends StatelessWidget {
               end: Alignment.bottomRight,
             ),
           ),
-          child: Icon(Icons.music_note_rounded, color: accentColor, size: iconSize),
+          child: Center(
+            child: Icon(Icons.music_note_rounded,
+                color: accentColor, size: widget.iconSize),
+          ),
         );
-    if (url == null) return placeholder();
+    final candidates = _candidates;
+    if (_idx >= candidates.length) return placeholder();
     return Image.network(
-      url,
+      candidates[_idx],
       fit: BoxFit.cover,
       gaplessPlayback: true,
+      cacheWidth: 360,
+      loadingBuilder: (context, child, progress) =>
+          progress == null ? child : placeholder(),
       errorBuilder: (_, __, ___) {
-        if (url.contains('hqdefault') && track.id.isNotEmpty) {
-          return Image.network(
-            'https://i.ytimg.com/vi/${track.id}/mqdefault.jpg',
-            fit: BoxFit.cover,
-            gaplessPlayback: true,
-            errorBuilder: (_, __, ___) => placeholder(),
-          );
-        }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) setState(() => _idx++);
+        });
         return placeholder();
       },
     );
@@ -746,6 +780,7 @@ class _HomeScreenState extends State<HomeScreen>
   List<OnlineSearchResult> _onlineFeedPool = List.from(_defaultSeedOnlineTracks);
   List<OnlineSearchResult> _featuredOnlinePool = [];
   List<OnlineSearchResult> _popularOnlinePool = [];
+  String _trendingLabel = 'Trending in Pakistan & Bollywood';
   List<OnlineSearchResult> _yourMusicOnlinePool = [];
   List<OnlineSearchResult> _newReleasesPool = [];
   List<OnlineSearchResult> _becausePool = [];
@@ -1103,8 +1138,12 @@ class _HomeScreenState extends State<HomeScreen>
       final List<OnlineSearchResult> featuredCombined =
           taste.rankOnline(featuredResults.expand((r) => r).toList());
 
-      // 2. Popular Songs Pool: two different trending queries each refresh
-      final trendingQueries = List<String>.from(_trendingQueryVariants)
+      // 2. Popular/Trending Pool: follows the user's genre, searches
+      // and most-listened taste (Hollywood listener -> Hollywood),
+      // never fixed to Pakistan/Bollywood unless cold start.
+      final trending = taste.trendingSection(preferred);
+      _trendingLabel = trending.label;
+      final trendingQueries = List<String>.from(trending.queries)
         ..shuffle(_feedRandom);
       final popularResults = await Future.wait(
         trendingQueries.take(1).map((query) => _safeFeedSearch(
@@ -1528,10 +1567,12 @@ class _HomeScreenState extends State<HomeScreen>
   String _singlesQuery() {
     final preferred = UserPreferencesService.instance.getPreferredGenres();
     if (_selectedSinglesGenre == 'All') {
-      if (preferred.isNotEmpty) {
-        return '${preferred.take(3).join(" ")} hits songs';
-      }
-      return 'latest Bollywood Pakistani trending hit songs 2026';
+      // Same taste rules as Trending: user's genre/search/listening
+      // first, general mix only on cold start.
+      return TasteProfileService.instance
+          .trendingSection(preferred)
+          .queries
+          .first;
     }
     return YoutubeService.queryForGenre(_selectedSinglesGenre);
   }
@@ -2210,12 +2251,8 @@ class _HomeScreenState extends State<HomeScreen>
               .take(16)
               .toList();
         }(),
-        newReleases: _newReleasesPool,
+        trendingLabel: _trendingLabel,
         isFeedLoading: _isMixesLoading || _isSinglesLoading,
-        topTracks: _topTracks,
-        isTopTracksLoading: _isTopTracksLoading,
-        topTracksError: _topTracksError,
-        onRetryTopTracks: _loadTopTracks,
         mixes: _mixes,
         isMixesLoading: _isMixesLoading,
         mixesError: _mixesError,
@@ -3356,12 +3393,8 @@ class _OnlineView extends StatelessWidget {
   final bool isShuffling;
   final VoidCallback onShuffleAll;
   final List<OnlineSearchResult> trendingTracks;
-  final List<OnlineSearchResult> newReleases;
+  final String trendingLabel;
   final bool isFeedLoading;
-  final List<OnlineSearchResult> topTracks;
-  final bool isTopTracksLoading;
-  final dynamic topTracksError;
-  final VoidCallback onRetryTopTracks;
   final List<_OnlineMix> mixes;
   final bool isMixesLoading;
   final dynamic mixesError;
@@ -3385,12 +3418,8 @@ class _OnlineView extends StatelessWidget {
     required this.isShuffling,
     required this.onShuffleAll,
     this.trendingTracks = const [],
-    this.newReleases = const [],
+    this.trendingLabel = 'Trending for You',
     this.isFeedLoading = false,
-    required this.topTracks,
-    required this.isTopTracksLoading,
-    required this.topTracksError,
-    required this.onRetryTopTracks,
     required this.mixes,
     required this.isMixesLoading,
     required this.mixesError,
@@ -3410,11 +3439,6 @@ class _OnlineView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final onlineAccent = OnlineTheme.accent(isDark);
-    // Dedup across strips so the same song does not repeat section to section.
-    final trendingIds = trendingTracks.map((t) => t.id).toSet();
-    final freshReleases =
-        newReleases.where((t) => !trendingIds.contains(t.id)).take(12).toList();
-
     Widget trackStrip(List<OnlineSearchResult> tracks, {bool loading = false}) =>
         _OnlineTopTracksStrip(
           tracks: tracks,
@@ -3436,10 +3460,11 @@ class _OnlineView extends StatelessWidget {
         ),
         const SizedBox(height: 24),
 
-        // Trending first: fills the page immediately from the already
-        // loaded feed pool (no extra network burst), PK/Bollywood mix.
+        // Trending first (dynamic label/content from user taste),
+        // mixes joined right below it, then Singles. No Recently
+        // Played / New Releases on this page.
         _OnlineSectionHeader(
-          label: 'Trending in Pakistan & Bollywood',
+          label: trendingLabel,
           icon: Icons.local_fire_department_rounded,
           accentColor: onlineAccent,
           isDark: isDark,
@@ -3461,7 +3486,7 @@ class _OnlineView extends StatelessWidget {
               ),
             ),
           ),
-        const SizedBox(height: 24),
+        const SizedBox(height: 16),
 
         // Curated mixes as a 2-column grid (was a horizontal paired row
         // that left half the section empty with a single mix).
@@ -3493,33 +3518,6 @@ class _OnlineView extends StatelessWidget {
             },
           ),
         const SizedBox(height: 24),
-
-        // Your history, only when it exists; a single track no longer
-        // leaves a big empty strip at the top of the page.
-        if (topTracksError == null &&
-            (isTopTracksLoading || topTracks.isNotEmpty)) ...[
-          _OnlineSectionHeader(
-            label: topTracks.length >= 4 ? 'Your Top Tracks' : 'Recently Played',
-            icon: Icons.history_rounded,
-            accentColor: onlineAccent,
-            isDark: isDark,
-          ),
-          const SizedBox(height: 12),
-          trackStrip(topTracks, loading: isTopTracksLoading),
-          const SizedBox(height: 24),
-        ],
-
-        if (freshReleases.isNotEmpty) ...[
-          _OnlineSectionHeader(
-            label: 'New Releases',
-            icon: Icons.new_releases_rounded,
-            accentColor: onlineAccent,
-            isDark: isDark,
-          ),
-          const SizedBox(height: 12),
-          trackStrip(freshReleases),
-          const SizedBox(height: 24),
-        ],
 
         _OnlineSectionHeader(
           label: 'Singles & Fresh Tracks',

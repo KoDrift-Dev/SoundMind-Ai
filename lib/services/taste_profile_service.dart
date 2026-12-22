@@ -406,26 +406,72 @@ class TasteProfileService {
     return picked;
   }
 
-  /// Queries for the personalized pools. Always anchored in the
-  /// Bollywood + Pakistani trending mix (the app's audience); a
-  /// favourite artist earns ONE "similar artists" query only after
-  /// repeated listening — one play never turns the home feed into
-  /// that singer's discography. Empty = no real signal yet, caller
-  /// falls back to preferred/selected genres.
+  /// Queries for the personalized pools, driven by what the user
+  /// actually listens to / searches / picked — never fixed to one
+  /// region. A Hollywood listener gets Hollywood queries; only a
+  /// cold start (no signal at all) falls back to the general
+  /// Bollywood + Pakistani trending mix. Empty = no signal yet.
   List<String> personalizedQueries({int max = 4}) {
     final artist = becauseArtist;
     final genre = topGenreLabel;
-    if (artist == null && genre == null) return const [];
+    final search = _recentSearches.isNotEmpty ? _recentSearches.first : null;
+    if (artist == null && genre == null && search == null) return const [];
     final queries = <String>[
-      'trending Pakistani and Indian hit songs latest',
-      if (artist != null)
-        '$artist songs similar artists'
-      else
-        '$genre songs latest',
-      'new Pakistani songs trending latest',
-      'latest Bollywood songs trending',
+      if (genre != null) '$genre songs trending latest',
+      if (artist != null) '$artist songs similar artists trending latest',
+      if (search != null) '$search songs trending latest',
+      if (genre != null) 'new $genre songs latest hits',
     ];
-    return queries.take(max).toList();
+    return queries.toSet().take(max).toList();
+  }
+
+  /// Dynamic Trending section for the Online tab: label + queries
+  /// follow the user's top genre, then their onboarding picks, then
+  /// their searches / most-listened artist. Only with no signal at
+  /// all does it stay the general Pakistan & Bollywood mix.
+  ({String label, List<String> queries}) trendingSection(
+      List<String> preferredGenres) {
+    final genre = topGenreLabel;
+    if (genre != null) {
+      return (
+        label: 'Trending in $genre',
+        queries: [
+          '$genre songs trending latest',
+          'new $genre songs latest hits',
+        ],
+      );
+    }
+    if (preferredGenres.isNotEmpty) {
+      final g = preferredGenres.first;
+      return (
+        label: 'Trending in $g',
+        queries: [
+          '$g songs trending latest',
+          if (preferredGenres.length > 1)
+            '${preferredGenres[1]} songs trending latest',
+        ],
+      );
+    }
+    final artist = becauseArtist;
+    if (artist != null) {
+      return (
+        label: 'Trending for You',
+        queries: ['$artist songs similar artists trending'],
+      );
+    }
+    if (_recentSearches.isNotEmpty) {
+      return (
+        label: 'Trending for You',
+        queries: ['${_recentSearches.first} songs trending latest'],
+      );
+    }
+    return (
+      label: 'Trending in Pakistan & Bollywood',
+      queries: const [
+        'trending Pakistani and Indian hit songs latest',
+        'latest Bollywood Pakistani viral hit songs',
+      ],
+    );
   }
 
   /// Only after repeated listening (roughly 3+ finished plays), so

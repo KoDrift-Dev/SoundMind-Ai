@@ -1,12 +1,10 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../core/constants/app_typography.dart';
 import '../core/widgets/themed_icon.dart';
 import '../services/audio_scanner_service.dart';
-import '../widgets/audio_permission_flow.dart';
 import '../services/user_preferences_service.dart';
 import 'genre_onboarding_screen.dart';
 import 'main_navigation.dart';
@@ -29,8 +27,6 @@ class _SplashScreenState extends State<SplashScreen>
   late final Animation<double> _glowAnimation;
   late final Animation<double> _fadeAnimation;
 
-  bool _needsPermission = false;
-  bool _isRequestingPermission = false;
   bool _navigated = false;
   bool _checkCompleted = false;
   Timer? _watchdog;
@@ -92,10 +88,12 @@ class _SplashScreenState extends State<SplashScreen>
 
       _checkCompleted = true;
       if (!hasPermission) {
-        if (!mounted || _navigated) return;
-        setState(() {
-          _needsPermission = true;
-        });
+        // Never auto-show a permission card/dialog. Permission is
+        // asked only on an explicit Grant tap (Offline tab /
+        // Library / Settings). Go straight into the app.
+        await Future.delayed(const Duration(milliseconds: 2200));
+        if (!mounted) return;
+        _navigateToNextScreen();
       } else {
         // Permission already granted: only scan if new songs exist on device
         // (avoids full library scan on every hot restart / app launch).
@@ -118,37 +116,6 @@ class _SplashScreenState extends State<SplashScreen>
       if (!mounted) return;
       _navigateToNextScreen();
     }
-  }
-
-  Future<void> _handleGrantAccess() async {
-    if (_isRequestingPermission) return;
-    setState(() => _isRequestingPermission = true);
-    HapticFeedback.mediumImpact();
-
-    try {
-      // Splash card already explains; still re-ask after a previous
-      // denial and offer Settings if Android has blocked the prompt.
-      final granted = await ensureAudioPermission(context,
-              explainFirst: false)
-          .timeout(const Duration(minutes: 6), onTimeout: () => false);
-      if (granted) {
-        // Kick off background scan immediately so files are fetched while user transitions
-        unawaited(Future<void>.delayed(const Duration(seconds: 3),
-            () => AudioScannerService.instance.scan().catchError((Object e) {
-                  debugPrint('SplashScreen background scan error: $e');
-                })));
-      }
-    } catch (e) {
-      debugPrint('SplashScreen: Error requesting permissions: $e');
-    }
-
-    if (!mounted) return;
-    _navigateToNextScreen();
-  }
-
-  void _handleSkip() {
-    HapticFeedback.selectionClick();
-    _navigateToNextScreen();
   }
 
   void _navigateToNextScreen() {
@@ -274,13 +241,8 @@ class _SplashScreenState extends State<SplashScreen>
                             ),
                           ),
 
-                          // Inner glowing logo badge (Temporary Crashlytics test trigger on long press)
-                          GestureDetector(
-                            onLongPress: () {
-                              debugPrint('*** Triggering Firebase Crashlytics Test Crash ***');
-                              FirebaseCrashlytics.instance.crash();
-                            },
-                            child: Transform.scale(
+                          // Inner glowing logo badge
+                          Transform.scale(
                               scale: _scaleAnimation.value,
                               child: Container(
                                 width: 110,
@@ -317,7 +279,6 @@ class _SplashScreenState extends State<SplashScreen>
                                   ),
                                 ),
                               ),
-                            ),
                           ),
                         ],
                       ),
@@ -390,168 +351,26 @@ class _SplashScreenState extends State<SplashScreen>
             ),
           ),
 
-          // Bottom Action: Grant Access Card if permission needed, or subtle loader
-          if (_needsPermission)
-            Positioned(
-              bottom: 32,
-              left: 20,
-              right: 20,
-              child: FadeTransition(
-                opacity: _fadeAnimation,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF131726).withValues(alpha: 0.92),
-                    borderRadius: BorderRadius.circular(22),
-                    border: Border.all(
-                      color: const Color(0xFF3898FF).withValues(alpha: 0.40),
-                      width: 1.2,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: const Color(0xFF3898FF).withValues(alpha: 0.22),
-                        blurRadius: 28,
-                        offset: const Offset(0, 8),
-                      ),
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.6),
-                        blurRadius: 20,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF3898FF).withValues(alpha: 0.18),
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: const Color(0xFF3898FF).withValues(alpha: 0.45),
-                              ),
-                            ),
-                            child: const Icon(
-                              Icons.folder_shared_rounded,
-                              color: Color(0xFF3898FF),
-                              size: 22,
-                            ),
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text(
-                                  'Grant Audio Access',
-                                  style: TextStyle(
-                                    fontFamily: AppTypography.displayFont,
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w800,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  'Allow access to discover your local music in the background for your For You feed.',
-                                  style: TextStyle(
-                                    fontFamily: AppTypography.uiFont,
-                                    fontSize: 12,
-                                    color: Colors.white.withValues(alpha: 0.70),
-                                    height: 1.3,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
-                      SizedBox(
-                        width: double.infinity,
-                        height: 48,
-                        child: ElevatedButton(
-                          onPressed: _isRequestingPermission ? null : _handleGrantAccess,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF3898FF),
-                            foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            elevation: 4,
-                            shadowColor: const Color(0xFF3898FF).withValues(alpha: 0.5),
-                          ),
-                          child: _isRequestingPermission
-                              ? const SizedBox(
-                                  width: 20,
-                                  height: 20,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : const Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Icon(Icons.lock_open_rounded, size: 18),
-                                    SizedBox(width: 8),
-                                    Text(
-                                      'Grant Access & Scan',
-                                      style: TextStyle(
-                                        fontFamily: AppTypography.uiFont,
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      TextButton(
-                        onPressed: _isRequestingPermission ? null : _handleSkip,
-                        style: TextButton.styleFrom(
-                          foregroundColor: Colors.white.withValues(alpha: 0.55),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        child: const Text(
-                          'Skip for now (Online Mode)',
-                          style: TextStyle(
-                            fontFamily: AppTypography.uiFont,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            )
-          else
-            Positioned(
-              bottom: 48,
-              left: 0,
-              right: 0,
-              child: FadeTransition(
-                opacity: _fadeAnimation,
-                child: Center(
-                  child: SizedBox(
-                    width: 24,
-                    height: 24,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        const Color(0xFF3898FF).withValues(alpha: 0.7),
-                      ),
+          Positioned(
+            bottom: 48,
+            left: 0,
+            right: 0,
+            child: FadeTransition(
+              opacity: _fadeAnimation,
+              child: Center(
+                child: SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    valueColor: AlwaysStoppedAnimation<Color>(
+                      const Color(0xFF3898FF).withValues(alpha: 0.7),
                     ),
                   ),
                 ),
               ),
             ),
+          ),
         ],
       ),
     );

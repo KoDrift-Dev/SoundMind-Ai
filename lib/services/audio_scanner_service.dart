@@ -301,14 +301,21 @@ class AudioScannerService extends ChangeNotifier {
     return AudioPermissionState.denied;
   }
 
-  /// Requests required storage and media permissions for the device's Android version.
-  /// Safe to call again after a denial: if Android can still prompt,
-  /// it does; if permanently denied it returns false immediately
-  /// instead of hammering every permission in sequence.
-  Future<bool> requestPermissions() async {
-    if (await checkPermissions()) {
-      return true;
-    }
+  Future<bool>? _permissionRequestInFlight;
+
+  /// Requests the audio/files permission. Single-flight and ONE
+  /// prompt only: the old chain (audio -> storage -> on_audio_query)
+  /// popped dialog after dialog on modern Android — storage is not
+  /// even declared above API 32 — and overlapping permission
+  /// requests are a known native-crash trigger. Callers must only
+  /// invoke this from an explicit user tap (Grant / Rescan).
+  Future<bool> requestPermissions() {
+    return _permissionRequestInFlight ??= _requestPermissionsOnce()
+        .whenComplete(() => _permissionRequestInFlight = null);
+  }
+
+  Future<bool> _requestPermissionsOnce() async {
+    if (await checkPermissions()) return true;
     if (await permissionState() ==
         AudioPermissionState.permanentlyDenied) {
       return false;
@@ -319,35 +326,20 @@ class AudioScannerService extends ChangeNotifier {
     } catch (_) {}
 
     bool hasPermission = false;
-
-    // Android 13+ (API 33+) requires READ_MEDIA_AUDIO via Permission.audio
     try {
+      // Android 13+ (API 33+): READ_MEDIA_AUDIO. On older Android
+      // permission_handler maps this to the storage permission.
       final audioStatus = await Permission.audio.request();
-      if (audioStatus.isGranted) {
-        hasPermission = true;
-      }
-    } catch (_) {}
-
-    // Android 12 and below (API <= 32) requires READ_EXTERNAL_STORAGE via Permission.storage
-    if (!hasPermission) {
-      try {
-        final storageStatus = await Permission.storage.request();
-        if (storageStatus.isGranted) {
-          hasPermission = true;
-        }
-      } catch (_) {}
+      hasPermission = audioStatus.isGranted || audioStatus.isLimited;
+    } catch (e) {
+      debugPrint('AudioScannerService: permission request error: $e');
     }
-
-    // Fallback check on OnAudioQuery permission handler
     if (!hasPermission) {
+      // Check-only fallback (never a second prompt).
       try {
         hasPermission = await _audioQuery.permissionsStatus();
-        if (!hasPermission) {
-          hasPermission = await _audioQuery.permissionsRequest();
-        }
       } catch (_) {}
     }
-
     if (!hasPermission) {
       NotificationService.instance.add(
         'Permission Required',

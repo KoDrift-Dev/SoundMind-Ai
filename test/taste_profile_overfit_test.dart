@@ -55,7 +55,7 @@ void main() {
         reason: 'top of feed must be a mix of singers, not one artist');
   });
 
-  test('repeated listening earns one similar-artists query, trending stays',
+  test('repeated listening earns one similar-artists query, not fixed region',
       () async {
     for (var i = 0; i < 4; i++) {
       await taste.recordPlay(
@@ -73,8 +73,14 @@ void main() {
     final queries = taste.personalizedQueries();
     expect(queries.first, contains('trending'));
     expect(queries.where((q) => q.contains('Kaifi Khalil')).length, 1);
-    expect(queries.any((q) => q.contains('Pakistani')), isTrue);
-    expect(queries.any((q) => q.contains('Bollywood')), isTrue);
+    // Trending follows taste now — no fixed Pakistan/Bollywood anchor.
+    expect(queries.any((q) => q.contains('Pakistani')), isFalse);
+    final trending = taste.trendingSection(const []);
+    expect(trending.label, 'Trending for You');
+    // A Hollywood pick renames and re-aims the section.
+    final hollywood = taste.trendingSection(const ['Hollywood']);
+    expect(hollywood.label, 'Trending in Hollywood');
+    expect(hollywood.queries.first, contains('Hollywood'));
   });
 
   test('strong profile still cannot flood a section with one singer',
