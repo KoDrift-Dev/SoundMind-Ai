@@ -23,11 +23,27 @@ import '../services/user_preferences_service.dart';
 import '../utils/duration_formatter.dart';
 import '../utils/song_heuristics.dart';
 
+// Desi-first: this app's audience is Pakistani, so Bollywood/Punjabi/
+// Coke Studio/Qawali lead; western genres follow, never lead.
 const List<String> kBrowseGenres = [
-  'All', 'Trending', 'Pop', 'Rock', 'Hip Hop', 'Classical', 'Qawali', 'Sufi', 
-  'Jazz', 'Lo-fi', 'Slow and Reverb', 'EDM', 'Bollywood', 'Hollywood', 'Coke Studio', 
-  'Punjabi', 'Indie', 'Acoustic', 'Instrumental', 'Devotional', 'Ghazal', 'R&B', 
-  'Trap', 'Ambient', 'Folk',
+  'All', 'Trending', 'Bollywood', 'Punjabi', 'Coke Studio', 'Qawali',
+  'Sufi', 'Ghazal', 'Slow and Reverb', 'Lo-fi', 'Hollywood', 'Pop',
+  'Hip Hop', 'Rock', 'Indie', 'Acoustic', 'Folk', 'Classical', 'Jazz',
+  'EDM', 'R&B', 'Trap', 'Instrumental', 'Ambient', 'Devotional',
+];
+
+// One-tap trending searches shown on the discovery page (desi-first).
+const List<String> kTrendingSearches = [
+  'Bollywood new songs',
+  'Pakistani trending songs',
+  'Coke Studio Pakistan',
+  'Punjabi hits',
+  'Atif Aslam',
+  'Arijit Singh new song',
+  'Rahat Fateh Ali Khan',
+  'Slowed reverb Urdu',
+  'Nusrat Fateh Ali Khan qawali',
+  'Hollywood pop hits',
 ];
 
 // ─── Color helpers (mirroring home screen) ───
@@ -87,10 +103,13 @@ class _SearchScreenState extends State<SearchScreen>
 
   List<String> get _browseGenres {
     final preferred = UserPreferencesService.instance.getPreferredGenres();
-    if (preferred.isNotEmpty) {
-      return ['All', ...preferred];
-    }
-    return kBrowseGenres;
+    if (preferred.isEmpty) return kBrowseGenres;
+    final seen = <String>{'All'};
+    return [
+      'All',
+      ...preferred.where(seen.add),
+      ...kBrowseGenres.where((g) => g != 'All' && seen.add(g)),
+    ];
   }
 
   List<Track> _localTracks = [];
@@ -421,7 +440,7 @@ class _SearchScreenState extends State<SearchScreen>
           if (preferred.isNotEmpty) {
             query = '${preferred.take(3).join(" ")} hits music';
           } else {
-            query = 'trending music';
+            query = 'latest Bollywood Pakistani trending hit songs';
           }
         } else {
           query = YoutubeService.queryForGenre(genre);
@@ -940,7 +959,7 @@ class _SearchScreenState extends State<SearchScreen>
                   border: InputBorder.none,
                   hintText: _isLocalMode
                       ? 'Songs, artists, albums…'
-                      : 'Search YouTube Music…',
+                      : 'Songs, artists, albums…',
                   hintStyle: TextStyle(
                     fontFamily: AppTypography.uiFont,
                     fontSize: 15,
@@ -970,7 +989,9 @@ class _SearchScreenState extends State<SearchScreen>
             // Mic button
             Padding(
               padding: const EdgeInsets.only(right: 8),
-              child: Material(
+              child: Tooltip(
+                message: 'Voice search',
+                child: Material(
                 color: Colors.transparent,
                 child: InkWell(
                   onTap: _toggleVoiceSearch,
@@ -991,6 +1012,7 @@ class _SearchScreenState extends State<SearchScreen>
                       size: 18,
                     ),
                   ),
+                ),
                 ),
               ),
             ),
@@ -1234,6 +1256,8 @@ class _SearchScreenState extends State<SearchScreen>
               title: 'Search Error',
               subtitle: _onlineError!,
               accentColor: onlineAccent,
+              actionLabel: 'Try again',
+              onAction: () => _runOnlineSearchDebounced(_query),
             ),
           ],
         ),
@@ -1254,8 +1278,13 @@ class _SearchScreenState extends State<SearchScreen>
               isDark: isDark,
               icon: Icons.search_off_rounded,
               title: 'No online matches',
-              subtitle: 'Try a different keyword.',
+              subtitle: 'Try a different song, artist, or spelling.',
               accentColor: onlineAccent,
+              actionLabel: 'Clear search',
+              onAction: () {
+                _controller.clear();
+                _runSearch('');
+              },
             ),
           ],
         ),
@@ -1464,117 +1493,216 @@ class _SearchScreenState extends State<SearchScreen>
         ),
         const SizedBox(height: 12),
 
-        // ─── 2-Column Grid Feed ───
+        // ─── Discovery feed: recent + trending searches, then
+        // music-app list rows (square art), not video-thumbnail grid ───
         Expanded(
-          child: _isBrowseLoading
-              ? GridView.builder(
-                  physics: const NeverScrollableScrollPhysics(),
-                  padding: const EdgeInsets.only(
-                    left: 20,
-                    right: 20,
-                    top: 4,
-                    bottom: 140,
-                  ),
-                  gridDelegate:
-                      const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
-                    crossAxisSpacing: 12,
-                    mainAxisSpacing: 12,
-                    childAspectRatio: 0.75,
-                  ),
-                  itemCount: 8,
-                  itemBuilder: (_, __) =>
-                      _SkeletonBrowseCard(isDark: isDark),
-                )
-              : _browseError != null && _browseResults.isEmpty
-                  ? RefreshIndicator(
-                      color: onlineAccent,
-                      onRefresh: () => _loadBrowseFeed(_selectedGenre),
-                      child: ListView(
-                        physics: const AlwaysScrollableScrollPhysics(
-                          parent: BouncingScrollPhysics(),
-                        ),
-                        padding: const EdgeInsets.only(
-                          left: 20,
-                          right: 20,
-                          top: 80,
-                          bottom: 140,
-                        ),
-                        children: [
-                          _buildEmptyState(
-                            isDark: isDark,
-                            icon: Icons.wifi_off_rounded,
-                            title: 'Connection Error',
-                            subtitle: _browseError!,
-                            accentColor: onlineAccent,
-                          ),
-                        ],
+          child: RefreshIndicator(
+            color: onlineAccent,
+            onRefresh: () => _loadBrowseFeed(_selectedGenre),
+            child: ListView.builder(
+              controller: _browseScrollController,
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              physics: const AlwaysScrollableScrollPhysics(
+                parent: BouncingScrollPhysics(),
+              ),
+              padding: const EdgeInsets.only(top: 4, bottom: 140),
+              itemCount: 1 +
+                  (_isBrowseLoading
+                      ? 8
+                      : _browseResults.isEmpty
+                          ? 1
+                          : _browseResults.length +
+                              (_isBrowseLoadingMore ? 1 : 0)),
+              itemBuilder: (context, i) {
+                if (i == 0) {
+                  return _buildDiscoveryHeader(isDark, onlineAccent);
+                }
+                final idx = i - 1;
+                if (_isBrowseLoading) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: _SkeletonOnlineTile(isDark: isDark),
+                  );
+                }
+                if (_browseResults.isEmpty) {
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 48),
+                    child: _buildEmptyState(
+                      isDark: isDark,
+                      icon: _browseError != null
+                          ? Icons.wifi_off_rounded
+                          : Icons.music_off_rounded,
+                      title: _browseError != null
+                          ? 'Connection Error'
+                          : 'Nothing found',
+                      subtitle: _browseError ??
+                          'Unable to load tracks for $_selectedGenre.',
+                      accentColor: onlineAccent,
+                      actionLabel: 'Try again',
+                      onAction: () => _loadBrowseFeed(_selectedGenre),
+                    ),
+                  );
+                }
+                if (idx >= _browseResults.length) {
+                  return const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 16),
+                    child: Center(
+                      child: SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(strokeWidth: 2.5),
                       ),
-                    )
-                  : _browseResults.isEmpty
-                      ? RefreshIndicator(
-                          color: onlineAccent,
-                          onRefresh: () => _loadBrowseFeed(_selectedGenre),
-                          child: ListView(
-                            physics: const AlwaysScrollableScrollPhysics(
-                              parent: BouncingScrollPhysics(),
-                            ),
-                            padding: const EdgeInsets.only(
-                              left: 20,
-                              right: 20,
-                              top: 80,
-                              bottom: 140,
-                            ),
-                            children: [
-                              _buildEmptyState(
-                                isDark: isDark,
-                                icon: Icons.music_off_rounded,
-                                title: 'Nothing found',
-                                subtitle:
-                                    'Unable to load tracks for $_selectedGenre.',
-                                accentColor: onlineAccent,
-                              ),
-                            ],
-                          ),
-                        )
-                      : RefreshIndicator(
-                          color: onlineAccent,
-                          onRefresh: () => _loadBrowseFeed(_selectedGenre),
-                          child: GridView.builder(
-                            controller: _browseScrollController,
-                            physics: const AlwaysScrollableScrollPhysics(
-                              parent: BouncingScrollPhysics(),
-                            ),
-                            padding: const EdgeInsets.only(
-                              left: 20,
-                              right: 20,
-                              top: 4,
-                              bottom: 140,
-                            ),
-                            gridDelegate:
-                                const SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: 2,
-                              crossAxisSpacing: 12,
-                              mainAxisSpacing: 12,
-                              childAspectRatio: 0.75,
-                            ),
-                            itemCount: _browseResults.length +
-                                (_isBrowseLoadingMore ? 2 : 0),
-                            itemBuilder: (context, i) {
-                              if (i >= _browseResults.length) {
-                                return _SkeletonBrowseCard(isDark: isDark);
-                              }
-                              final item = _browseResults[i];
-                              return _BrowseCard(
-                                result: item,
-                                accentColor: onlineAccent,
-                                isDark: isDark,
-                                onTap: () => _playOnlineTrack(context, item),
-                              );
-                            },
-                          ),
-                        ),
+                    ),
+                  );
+                }
+                final item = _browseResults[idx];
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: _OnlineTile(
+                    result: item,
+                    accentColor: onlineAccent,
+                    isDark: isDark,
+                    onTap: () => _playOnlineTrack(context, item),
+                  ),
+                );
+              },
+            ),
+          ),
         ),
+      ],
+    );
+  }
+
+  Widget _buildDiscoveryHeader(bool isDark, Color onlineAccent) {
+    Widget chip(String term, IconData icon) {
+      return GestureDetector(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          _handleChipTap(term);
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.06)
+                : Colors.white.withValues(alpha: 0.85),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: onlineAccent.withValues(alpha: isDark ? 0.25 : 0.2),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 13, color: onlineAccent),
+              const SizedBox(width: 6),
+              Text(
+                term,
+                style: TextStyle(
+                  fontFamily: AppTypography.uiFont,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: _SC.primary(isDark),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (_onlineRecentSearches.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                _SectionLabel(
+                  label: AppStrings.recentSearches,
+                  icon: Icons.history_rounded,
+                  accentColor: onlineAccent,
+                  isDark: isDark,
+                ),
+                GestureDetector(
+                  onTap: () {
+                    setState(() => _onlineRecentSearches.clear());
+                    _persistCurrentHistory();
+                  },
+                  child: Text(
+                    AppStrings.clearAll,
+                    style: TextStyle(
+                      fontFamily: AppTypography.uiFont,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: onlineAccent,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 36,
+            child: ListView.separated(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              scrollDirection: Axis.horizontal,
+              itemCount: _onlineRecentSearches.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (context, i) {
+                final term = _onlineRecentSearches[i];
+                return _HistoryChip(
+                  term: term,
+                  isDark: isDark,
+                  accentColor: onlineAccent,
+                  onTap: () => _handleChipTap(term),
+                  onRemove: () {
+                    setState(() => _onlineRecentSearches.remove(term));
+                    _persistCurrentHistory();
+                  },
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 18),
+        ],
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: _SectionLabel(
+            label: 'Trending Searches',
+            icon: Icons.trending_up_rounded,
+            accentColor: onlineAccent,
+            isDark: isDark,
+          ),
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          height: 36,
+          child: ListView.separated(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            scrollDirection: Axis.horizontal,
+            itemCount: kTrendingSearches.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 8),
+            itemBuilder: (_, i) =>
+                chip(kTrendingSearches[i], Icons.trending_up_rounded),
+          ),
+        ),
+        const SizedBox(height: 18),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: _SectionLabel(
+            label: _selectedGenre == 'All'
+                ? 'Trending Songs'
+                : '$_selectedGenre Songs',
+            icon: Icons.music_note_rounded,
+            accentColor: onlineAccent,
+            isDark: isDark,
+          ),
+        ),
+        const SizedBox(height: 10),
       ],
     );
   }
@@ -1671,20 +1799,7 @@ class _SearchScreenState extends State<SearchScreen>
       );
     }
 
-    const popularSuggestions = [
-      'Trending Now',
-      'Coke Studio',
-      'Lo-Fi Beats',
-      'Top 50 Bollywood',
-      'Slowed & Reverb',
-      'Punjabi Hits',
-      'Sufi Classics',
-      'Acoustic Pop',
-      'EDM Party',
-      'Classical Ragas',
-      'Hip Hop Essentials',
-      'Ghazals',
-    ];
+    const popularSuggestions = kTrendingSearches;
 
     return ListView(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -1760,8 +1875,8 @@ class _SearchScreenState extends State<SearchScreen>
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 20),
           child: _SectionLabel(
-            label: 'Popular Searches',
-            icon: Icons.auto_awesome_rounded,
+            label: 'Trending Searches',
+            icon: Icons.trending_up_rounded,
             accentColor: onlineAccent,
             isDark: isDark,
           ),
@@ -2134,6 +2249,8 @@ class _SearchScreenState extends State<SearchScreen>
     required String title,
     required String subtitle,
     Color? accentColor,
+    String? actionLabel,
+    VoidCallback? onAction,
   }) {
     final effectiveAccent = accentColor ?? widget.accentColor;
     return Center(
@@ -2174,6 +2291,29 @@ class _SearchScreenState extends State<SearchScreen>
                 color: _SC.secondary(isDark),
               ),
             ),
+            if (actionLabel != null && onAction != null) ...[
+              const SizedBox(height: 18),
+              GestureDetector(
+                onTap: onAction,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 22, vertical: 11),
+                  decoration: BoxDecoration(
+                    color: effectiveAccent,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    actionLabel,
+                    style: const TextStyle(
+                      fontFamily: AppTypography.uiFont,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -2732,14 +2872,19 @@ class _OnlineTile extends StatelessWidget {
           child: Row(
             children: [
               ClipRRect(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(12),
                 child: result.thumbnailUrl != null
                     ? Image.network(
-                        result.thumbnailUrl!,
-                        width: 50,
-                        height: 50,
+                        // mqdefault is smaller/faster; square crop hides
+                        // the video-thumbnail look.
+                        result.thumbnailUrl!
+                            .replaceAll('hqdefault', 'mqdefault'),
+                        width: 56,
+                        height: 56,
                         fit: BoxFit.cover,
                         gaplessPlayback: true,
+                        loadingBuilder: (_, child, progress) =>
+                            progress == null ? child : _placeholder(),
                         errorBuilder: (_, __, ___) => _placeholder(),
                       )
                     : _placeholder(),
@@ -2774,9 +2919,6 @@ class _OnlineTile extends StatelessWidget {
                   ],
                 ),
               ),
-              Icon(Icons.play_circle_fill_rounded,
-                  color: accentColor, size: 26),
-              const SizedBox(width: 4),
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: () {
@@ -2803,125 +2945,20 @@ class _OnlineTile extends StatelessWidget {
   }
 
   Widget _placeholder() => Container(
-        width: 50,
-        height: 50,
+        width: 56,
+        height: 56,
         decoration: BoxDecoration(
-          color: accentColor.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Icon(Icons.album_rounded, color: accentColor, size: 24),
-      );
-}
-
-// ─── Browse Card (for 2-column Grid) ───
-
-class _BrowseCard extends StatelessWidget {
-  final OnlineSearchResult result;
-  final Color accentColor;
-  final bool isDark;
-  final VoidCallback onTap;
-
-  const _BrowseCard({
-    required this.result,
-    required this.accentColor,
-    required this.isDark,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        decoration: BoxDecoration(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.04)
-              : Colors.white.withValues(alpha: 0.85),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: accentColor.withValues(alpha: isDark ? 0.22 : 0.16),
+          gradient: LinearGradient(
+            colors: [
+              accentColor.withValues(alpha: 0.35),
+              accentColor.withValues(alpha: 0.12),
+            ],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
           ),
-        ),
-        padding: const EdgeInsets.all(8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: result.thumbnailUrl != null
-                    ? Image.network(
-                        result.thumbnailUrl!,
-                        width: double.infinity,
-                        height: double.infinity,
-                        fit: BoxFit.cover,
-                        gaplessPlayback: true,
-                        errorBuilder: (_, __, ___) => _placeholder(),
-                      )
-                    : _placeholder(),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              result.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontFamily: AppTypography.uiFont,
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: _SC.primary(isDark),
-              ),
-            ),
-            const SizedBox(height: 2),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '${result.artist}${result.duration != null && result.duration!.isNotEmpty ? " • ${formatDurationString(result.duration)}" : ""}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontFamily: AppTypography.uiFont,
-                      fontSize: 11,
-                      color: _SC.secondary(isDark),
-                    ),
-                  ),
-                ),
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {
-                    TrackActionMenu.show(
-                      context,
-                      onlineTrack: result,
-                      accentColor: accentColor,
-                    );
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.only(left: 4),
-                    child: Icon(
-                      Icons.more_vert_rounded,
-                      size: 16,
-                      color: _SC.secondary(isDark),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _placeholder() => Container(
-        width: double.infinity,
-        height: double.infinity,
-        decoration: BoxDecoration(
-          color: accentColor.withValues(alpha: 0.12),
           borderRadius: BorderRadius.circular(12),
         ),
-        child: Icon(Icons.album_rounded, color: accentColor, size: 36),
+        child: Icon(Icons.music_note_rounded, color: accentColor, size: 24),
       );
 }
 
@@ -2971,64 +3008,6 @@ class _PulseShimmerState extends State<_PulseShimmer>
   }
 }
 
-class _SkeletonBrowseCard extends StatelessWidget {
-  final bool isDark;
-  const _SkeletonBrowseCard({required this.isDark});
-
-  @override
-  Widget build(BuildContext context) {
-    final placeholderColor = isDark
-        ? Colors.white.withValues(alpha: 0.08)
-        : Colors.black.withValues(alpha: 0.06);
-
-    return _PulseShimmer(
-      child: Container(
-        decoration: BoxDecoration(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.04)
-              : Colors.white.withValues(alpha: 0.85),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: _SC.border(isDark)),
-        ),
-        padding: const EdgeInsets.all(8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  width: double.infinity,
-                  height: double.infinity,
-                  color: placeholderColor,
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Container(
-              height: 13,
-              width: double.infinity,
-              decoration: BoxDecoration(
-                color: placeholderColor,
-                borderRadius: BorderRadius.circular(4),
-              ),
-            ),
-            const SizedBox(height: 6),
-            Container(
-              height: 10,
-              width: 80,
-              decoration: BoxDecoration(
-                color: placeholderColor,
-                borderRadius: BorderRadius.circular(4),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _SkeletonOnlineTile extends StatelessWidget {
   final bool isDark;
   const _SkeletonOnlineTile({required this.isDark});
@@ -3055,8 +3034,8 @@ class _SkeletonOnlineTile extends StatelessWidget {
             ClipRRect(
               borderRadius: BorderRadius.circular(10),
               child: Container(
-                width: 50,
-                height: 50,
+                width: 56,
+                height: 56,
                 color: placeholderColor,
               ),
             ),
@@ -3421,6 +3400,52 @@ class _VoiceSearchModalState extends State<_VoiceSearchModal>
                 ),
               ),
               const SizedBox(height: 14),
+
+              if (_liveWords.trim().isEmpty) ...[
+                const SizedBox(height: 6),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    'Coke Studio',
+                    'Atif Aslam',
+                    'Bollywood new songs',
+                    'Punjabi hits',
+                  ].map((example) {
+                    return GestureDetector(
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        _isDone = true;
+                        Navigator.of(context).pop();
+                        widget.onSearchSubmitted(example);
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: widget.accentColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color:
+                                widget.accentColor.withValues(alpha: 0.3),
+                          ),
+                        ),
+                        child: Text(
+                          example,
+                          style: TextStyle(
+                            fontFamily: AppTypography.uiFont,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: widget.accentColor,
+                          ),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 10),
+              ],
 
               // Submit button if words are recognized
               if (_liveWords.trim().isNotEmpty && !_isDone) ...[

@@ -439,7 +439,7 @@ class YoutubeService {
     'Lo-fi': 'desi lofi Bollywood Pakistani chill songs slowed',
     'Slow and Reverb': 'slowed reverb Bollywood Pakistani songs latest',
     'EDM': 'Bollywood Punjabi EDM remix party songs latest',
-    'Bollywood': 'Bollywood songs playlist latest hits',
+    'Bollywood': 'latest Bollywood hit songs new',
     'Hollywood': 'latest English pop hit songs 2026 trending',
     'Coke Studio': 'Coke Studio Pakistan hit songs',
     'Punjabi': 'Punjabi hit songs Pakistani Indian',
@@ -494,6 +494,50 @@ class YoutubeService {
     RegExp(r'\bdrama\s+series\b', caseSensitive: false),
   ];
 
+  // Compilation / long-mix videos ("ALL TRENDING SONGS IN ONE
+  // PLAYLIST", jukeboxes, non-stop mixes) are not single songs and
+  // must not fill discovery/search. Long-form genres (qawali, ghazal,
+  // classical...) legitimately run long, so duration alone only
+  // filters outside them.
+  static final List<RegExp> compilationTitlePatterns = [
+    RegExp(r'\bplaylist\b', caseSensitive: false),
+    RegExp(r'\bcompilation\b', caseSensitive: false),
+    RegExp(r'\bjukebox\b', caseSensitive: false),
+    RegExp(r'\bnon[\s-]?stop\b', caseSensitive: false),
+    RegExp(r'\ball\s+trending\b', caseSensitive: false),
+    RegExp(r'\btrending\s+songs?\s+of\b', caseSensitive: false),
+    RegExp(r'\btop\s+(?:50|100)\b', caseSensitive: false),
+    RegExp(r'\bmega\s*mix\b', caseSensitive: false),
+    RegExp(r'\bsongs?\s+collection\b', caseSensitive: false),
+    RegExp(r'\b\d+\s*hours?\b', caseSensitive: false),
+  ];
+
+  static const Set<String> longFormGenres = {
+    'qawali', 'ghazal', 'classical', 'sufi', 'devotional',
+    'instrumental', 'ambient', 'folk',
+  };
+
+  static bool isCompilation(String title, int seconds,
+      {String? targetGenre, String? query}) {
+    final q = (query ?? '').toLowerCase();
+    // User explicitly asked for a playlist/compilation: honour it.
+    if (q.contains('playlist') ||
+        q.contains('compilation') ||
+        q.contains('jukebox') ||
+        q.contains('non stop') ||
+        q.contains('nonstop')) {
+      return false;
+    }
+    final longForm =
+        longFormGenres.contains((targetGenre ?? '').trim().toLowerCase());
+    if (seconds > 420 &&
+        compilationTitlePatterns.any((p) => p.hasMatch(title))) {
+      return true;
+    }
+    if (!longForm && seconds > 900) return true;
+    return false;
+  }
+
   static bool isLikelyNonMusicTitle(String title) {
     if (title.isEmpty) return false;
     for (final pattern in nonMusicTitlePatterns) {
@@ -521,6 +565,10 @@ class YoutubeService {
         if (v.duration == null) continue;
         final sec = v.duration!.inSeconds;
         if (sec < 15 || sec > 10800) continue;
+        if (isCompilation(v.title, sec,
+            targetGenre: targetGenre, query: query)) {
+          continue;
+        }
 
         results.add(
           OnlineSearchResult(
@@ -547,6 +595,10 @@ class YoutubeService {
       if (v.duration == null) continue;
       final sec = v.duration!.inSeconds;
       if (sec < 60 || sec > 1200) continue;
+      if (isCompilation(v.title, sec,
+          targetGenre: targetGenre, query: query)) {
+        continue;
+      }
       if (isLikelyNonMusicTitle(v.title)) continue;
       if (!allowDevotional &&
             (hasNegativeKeywords(v.title) || hasNegativeKeywords(v.author))) {
