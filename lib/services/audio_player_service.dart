@@ -312,7 +312,7 @@ class AudioPlayerService extends ChangeNotifier {
       }
     }
     _autoNextDeferTimer?.cancel();
-    _autoNextDeferTimer = Timer(const Duration(seconds: 3), () {
+    _autoNextDeferTimer = Timer(const Duration(seconds: 10), () {
       _checkAndReplenishAutoNext();
     });
   }
@@ -337,7 +337,7 @@ class AudioPlayerService extends ChangeNotifier {
     final last = _lastAutoNextReplenishAt;
     if (remaining > 0 && last != null) {
       final elapsed = DateTime.now().difference(last);
-      const cooldown = Duration(seconds: 20);
+      const cooldown = Duration(seconds: 45);
       if (elapsed < cooldown) {
         _autoNextDeferTimer?.cancel();
         _autoNextDeferTimer = Timer(cooldown - elapsed, () {
@@ -407,7 +407,8 @@ class AudioPlayerService extends ChangeNotifier {
         if (!_isAutoNextEnabled) break;
         try {
           final streamUrl =
-              await YoutubeService.instance.getAudioStreamUrl(track.onlineId!);
+              await YoutubeService.instance
+                  .getAudioStreamUrl(track.onlineId!, background: true);
           final idx = currentPlaylist.indexOf(track);
           if (streamUrl != null && streamUrl.isNotEmpty) {
             track.filePath = streamUrl;
@@ -429,7 +430,7 @@ class AudioPlayerService extends ChangeNotifier {
         } catch (e) {
           debugPrint('AudioPlayerService: Failed to resolve auto-next ${track.onlineId}: $e');
         }
-        await Future.delayed(const Duration(seconds: 2));
+        await Future.delayed(const Duration(seconds: 4));
       }
     } catch (e) {
       debugPrint('AudioPlayerService: Error in _replenishAutoNextQueue: $e');

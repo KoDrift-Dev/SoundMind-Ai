@@ -784,7 +784,7 @@ class _HomeScreenState extends State<HomeScreen>
     });
     // Background collect: warm cache for the pages/genres the next
     // refresh will rotate to, so refresh/next feels instant.
-    Future.delayed(const Duration(seconds: 6), () {
+    Future.delayed(const Duration(seconds: 30), () {
       if (mounted) _prefetchNextFeedPages();
     });
   }
@@ -812,10 +812,10 @@ class _HomeScreenState extends State<HomeScreen>
                 page: page,
                 targetGenre: g),
       ];
-      for (final job in jobs.take(10)) {
+      for (final job in jobs.take(6)) {
         if (!mounted) return;
         await job();
-        await Future.delayed(const Duration(milliseconds: 800));
+        await Future.delayed(const Duration(seconds: 2));
       }
       if (mounted) {
         final thumbs = [..._featuredOnlinePool, ..._popularOnlinePool]
@@ -1569,9 +1569,10 @@ class _HomeScreenState extends State<HomeScreen>
 
         // Queue continuation in the background
         Future.microtask(() async {
-          for (final item in remaining) {
+          for (final item in remaining.take(3)) {
             try {
-              final streamUrl = await _youtubeService.getAudioStreamUrl(item.id);
+              final streamUrl = await _youtubeService
+                  .getAudioStreamUrl(item.id, background: true);
               if (streamUrl != null && streamUrl.isNotEmpty) {
                 await AudioPlayerService.instance.addToQueue(
                   Track(
@@ -1614,9 +1615,10 @@ class _HomeScreenState extends State<HomeScreen>
 
     // Queue continuation
     Future.microtask(() async {
-      for (final item in remaining) {
+      for (final item in remaining.take(3)) {
         try {
-          final streamUrl = await _youtubeService.getAudioStreamUrl(item.id);
+          final streamUrl = await _youtubeService
+              .getAudioStreamUrl(item.id, background: true);
           if (streamUrl != null && streamUrl.isNotEmpty) {
             await AudioPlayerService.instance.addToQueue(
               Track(
@@ -4011,7 +4013,9 @@ void _showMixDetailSheet({
                     ),
                     itemBuilder: (context, idx) {
                       final track = mix.tracks[idx];
-                      return ListTile(
+                      return Material(
+                        type: MaterialType.transparency,
+                        child: ListTile(
                         contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
                         leading: Container(
                           width: 44,
@@ -4074,6 +4078,7 @@ void _showMixDetailSheet({
                           );
                           onTrackPlayed(track);
                         },
+                        ),
                       );
                     },
                   ),

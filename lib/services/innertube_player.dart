@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -249,32 +250,140 @@ class InnertubePlayer {
     }();
   }
 
-  /// Try every client in order; [probe] verifies a candidate URL actually
-  /// serves bytes past the 1MB cutoff. Returns the first verified stream.
+  // ---- Burst protection (22 Dec regression) ---------------------------
+  // After the queue/download/prefetch round, playback + auto-next +
+  // shuffle-queue + download resolved in parallel; YouTube bot-flagged
+  // the IP and VISIONOS deep probes 403'd on every itag, then every
+  // client answered LOGIN_REQUIRED. Rules now:
+  //  * ONE resolve at a time, foreground (user tap) jumps the queue.
+  //  * Background resolves (auto-next/download/queue-fill) are dropped
+  //    fast during bot cooldown instead of hammering.
+  //  * VISIONOS bot-check / all-probe-403 = IP flag signal: refresh the
+  //    session once, retry VISIONOS once, then STOP. Trying the other
+  //    five clients (known 1MB-cap) only deepens the flag and took 49s.
+  //  * 90s cooldown after a flag; foreground still tries VISIONOS once.
+  final List<_ResolveJob> _resolveQueue = [];
+  bool _resolveRunning = false;
+  DateTime? _botCooldownUntil;
+  DateTime? _lastResolveStartedAt;
+  bool _sawBotCheck = false;
+
+  bool get inBotCooldown =>
+      _botCooldownUntil != null && DateTime.now().isBefore(_botCooldownUntil!);
+
+  void _enterBotCooldown(String why) {
+    _botCooldownUntil = DateTime.now().add(const Duration(seconds: 90));
+    debugPrint('InnertubePlayer: bot cooldown 90s ($why)');
+  }
+
   Future<InnertubeStream?> resolve(
     String videoId, {
     required Future<bool> Function(InnertubeStream) probe,
     String? excludeClient,
-  }) async {
-    for (final client in _clients) {
-      if (client.name == excludeClient) continue;
+    bool background = false,
+  }) {
+    final job = _ResolveJob(videoId, probe, excludeClient, background);
+    if (background) {
+      _resolveQueue.add(job);
+    } else {
+      // Foreground first, but never preempt a running resolve.
+      final firstBg = _resolveQueue.indexWhere((j) => j.background);
+      if (firstBg == -1) {
+        _resolveQueue.add(job);
+      } else {
+        _resolveQueue.insert(firstBg, job);
+      }
+    }
+    _pumpResolveQueue();
+    return job.completer.future;
+  }
+
+  Future<void> _pumpResolveQueue() async {
+    if (_resolveRunning) return;
+    _resolveRunning = true;
+    try {
+      while (_resolveQueue.isNotEmpty) {
+        final job = _resolveQueue.removeAt(0);
+        if (job.background && inBotCooldown) {
+          debugPrint('InnertubePlayer: dropping background resolve '
+              '${job.videoId} (bot cooldown)');
+          job.completer.complete(null);
+          continue;
+        }
+        // Pace resolve starts so back-to-back queue fills don't burst.
+        final last = _lastResolveStartedAt;
+        if (last != null) {
+          final wait = const Duration(milliseconds: 1500) -
+              DateTime.now().difference(last);
+          if (wait > Duration.zero) await Future.delayed(wait);
+        }
+        _lastResolveStartedAt = DateTime.now();
+        try {
+          job.completer.complete(await _resolveLocked(job));
+        } catch (e) {
+          debugPrint('InnertubePlayer: resolve ${job.videoId} error: $e');
+          job.completer.complete(null);
+        }
+      }
+    } finally {
+      _resolveRunning = false;
+    }
+  }
+
+  Future<InnertubeStream?> _resolveLocked(_ResolveJob job) async {
+    final videoId = job.videoId;
+    final probe = job.probe;
+    // During cooldown a foreground tap still gets ONE calm VISIONOS try.
+    final clients = inBotCooldown
+        ? _clients.where((c) => c.name == 'VISIONOS').toList()
+        : _clients;
+    for (final client in clients) {
+      if (client.name == job.excludeClient) continue;
       try {
-        final candidates = await _fetchCandidates(videoId, client);
+        _sawBotCheck = false;
+        var candidates = await _fetchCandidates(videoId, client);
+        var probed = 0;
         for (final c in candidates) {
+          if (probed >= 2) break; // 2 probes/client is enough signal
+          probed++;
           if (await probe(c)) {
             debugPrint(
               'InnertubePlayer: verified ${client.name} itag=${c.itag} '
               'br=${c.bitrate} pot=${c.url.contains('pot=')}',
             );
+            _botCooldownUntil = null;
             return c;
           }
           debugPrint(
             'InnertubePlayer: probe failed ${client.name} itag=${c.itag} '
             'pot=${c.url.contains('pot=')}',
           );
-          // Do NOT invalidate the minter on a probe 403: re-running
-          // BotGuard per candidate was most of the 50 s resolve in the
-          // device log. Invalidate only on an explicit bot rejection.
+        }
+        if (client.name == 'VISIONOS') {
+          final flagged = _sawBotCheck || (candidates.isNotEmpty && probed > 0);
+          if (flagged) {
+            // One fresh-session retry, then stop + cooldown. Hammering
+            // WEB_REMIX/VR/TV/IOS/ANDROID after this is what turned a
+            // working evening into LOGIN_REQUIRED on every client.
+            if (!inBotCooldown) {
+              debugPrint('InnertubePlayer: VISIONOS flagged, refreshing '
+                  'session and retrying once');
+              await _ensureVisitorData(refresh: true);
+              _sawBotCheck = false;
+              candidates = await _fetchCandidates(videoId, client,
+                  retriedWithFreshSession: true);
+              for (final c in candidates.take(2)) {
+                if (await probe(c)) {
+                  debugPrint('InnertubePlayer: verified VISIONOS '
+                      '(fresh session) itag=${c.itag}');
+                  _botCooldownUntil = null;
+                  return c;
+                }
+              }
+            }
+            _enterBotCooldown('VISIONOS bot-check/probe-403');
+            return null;
+          }
         }
       } catch (e) {
         debugPrint('InnertubePlayer: ${client.name} failed: $e');
@@ -362,6 +471,7 @@ class InnertubePlayer {
             (data['playabilityStatus'] as Map?)?['reason'] as String?;
         debugPrint('InnertubePlayer: ${client.name} status=$status $reason');
         final botCheck = reason?.toLowerCase().contains('bot') ?? false;
+        if (botCheck) _sawBotCheck = true;
         if (client.webFamily && botCheck) {
           PoTokenService.instance.invalidate();
         }
@@ -445,4 +555,13 @@ class InnertubePlayer {
     'ANDROID' => '3',
     _ => null,
   };
+}
+
+class _ResolveJob {
+  final String videoId;
+  final Future<bool> Function(InnertubeStream) probe;
+  final String? excludeClient;
+  final bool background;
+  final Completer<InnertubeStream?> completer = Completer();
+  _ResolveJob(this.videoId, this.probe, this.excludeClient, this.background);
 }

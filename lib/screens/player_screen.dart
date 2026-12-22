@@ -581,7 +581,9 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: cardBorder),
                   ),
-                  child: ListTile(
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: ListTile(
                     dense: true,
                     leading: CircleAvatar(
                       radius: 14,
@@ -608,6 +610,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                         style: TextStyle(color: accentColor, fontWeight: FontWeight.bold, fontSize: 12),
                       ),
                     ),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -618,7 +621,9 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: cardBorder),
                   ),
-                  child: ListTile(
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: ListTile(
                     dense: true,
                     leading: CircleAvatar(
                       radius: 14,
@@ -649,6 +654,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                         AudioPlayerService.instance.abPointB != null ? 'Update B' : 'Set B',
                         style: TextStyle(color: accentColor, fontWeight: FontWeight.bold, fontSize: 12),
                       ),
+                    ),
                     ),
                   ),
                 ),
@@ -1272,7 +1278,9 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                           itemBuilder: (context, index) {
                             final track = playlist[index];
                             final isPlaying = index == activeIndex;
-                            return ListTile(
+                            return Material(
+                              type: MaterialType.transparency,
+                              child: ListTile(
                               key: ValueKey('${track.onlineId ?? track.id ?? track.title}_$index'),
                               contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
                               selected: isPlaying,
@@ -1306,6 +1314,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                                     child: Icon(Icons.drag_handle_rounded, color: isDark ? Colors.white30 : Colors.black26),
                                   ),
                                 ],
+                              ),
                               ),
                             );
                           },
@@ -1676,7 +1685,9 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
             ? (accentColor ?? (isDark ? Colors.white : Colors.black87))
             : (isDark ? Colors.white : Colors.black87));
 
-    return ListTile(
+    return Material(
+      type: MaterialType.transparency,
+      child: ListTile(
       dense: true,
       visualDensity: VisualDensity.compact,
       contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 0),
@@ -1694,6 +1705,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
           ? Icon(Icons.check_rounded, color: accentColor ?? textColor, size: 18)
           : null,
       onTap: onTap,
+      ),
     );
   }
 
@@ -2155,7 +2167,9 @@ class _PlaylistSearchSheetState extends State<_PlaylistSearchSheet> {
                 physics: const BouncingScrollPhysics(),
                 itemBuilder: (context, index) {
                   final track = _results[index];
-                  return ListTile(
+                  return Material(
+                    type: MaterialType.transparency,
+                    child: ListTile(
                     contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
                     leading: TrackArtwork(track: track, width: 48, height: 48, borderRadius: AppRadius.artwork / 2),
                     title: Text(track.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: textColor, fontFamily: AppTypography.bodyFont, fontWeight: FontWeight.w600)),
@@ -2167,6 +2181,7 @@ class _PlaylistSearchSheetState extends State<_PlaylistSearchSheet> {
                       }
                       Navigator.pop(context);
                     },
+                    ),
                   );
                 },
               ),

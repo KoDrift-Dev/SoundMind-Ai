@@ -901,10 +901,11 @@ class YoutubeService {
   /// Primary resolver: direct InnerTube player + BotGuard PO token
   /// (YMusic style). youtube_explode_dart below is only a fallback.
   Future<String?> _resolveViaInnertube(String videoId,
-      {String? excludeClient}) async {
+      {String? excludeClient, bool background = false}) async {
     final stream = await InnertubePlayer.instance.resolve(
       videoId,
       excludeClient: excludeClient,
+      background: background,
       probe: (c) =>
           _probeStreamUrl(c.url, c.headers, totalBytes: c.contentLength),
     );
@@ -1242,7 +1243,8 @@ class YoutubeService {
     return (manifest, client);
   }
 
-  Future<String?> getAudioStreamUrl(String videoId) {
+  Future<String?> getAudioStreamUrl(String videoId,
+      {bool background = false}) {
     if (useStreamServer) {
       return Future.value(serverStreamUrl(videoId));
     }
@@ -1256,11 +1258,24 @@ class YoutubeService {
       _streamResolveStarted();
       final sw = Stopwatch()..start();
       try {
-        final innerUrl = await _resolveViaInnertube(videoId);
+        final innerUrl =
+            await _resolveViaInnertube(videoId, background: background);
         if (innerUrl != null) {
           debugPrint(
               'YoutubeService: $videoId innertube resolved in ${sw.elapsedMilliseconds}ms');
           return innerUrl;
+        }
+        // Bot-flagged: explode fallback probing every client/format is
+        // exactly the hammering that deepened the flag (49s fail in log).
+        // Fail fast; cooldown + one calm VISIONOS retry is the way back.
+        if (InnertubePlayer.instance.inBotCooldown) {
+          lastStreamFailureMessage =
+              'YouTube is temporarily rate-limiting this connection. '
+              'Wait a minute and tap play again.';
+          lastStreamFailureIsNetwork = true;
+          debugPrint('YoutubeService: $videoId skipped explode fallback '
+              '(bot cooldown)');
+          return null;
         }
         final (_, client, url) = await _fetchVerifiedManifest(videoId);
         if (url != null && url.isNotEmpty && client != null) {
@@ -1296,7 +1311,8 @@ class YoutubeService {
     if (useStreamServer) return null;
     _streamCache.remove(videoId);
     unawaited(_persistStreamCache());
-    _botCooldownUntil = null;
+    // Do NOT clear bot cooldown here: recovery retrying instantly with
+    // every client is part of the burst that flags the IP.
     final excludedClient = failedUrl != null ? _urlClients[failedUrl] : null;
     if (excludedClient != null && _lastWinningClient == excludedClient) {
       _lastWinningClient = null;
@@ -1307,6 +1323,7 @@ class YoutubeService {
           excludeClient:
               failedUrl != null ? _urlClientNames[failedUrl] : null);
       if (innerUrl != null) return innerUrl;
+      if (InnertubePlayer.instance.inBotCooldown) return null;
       final (_, client, url) = await _fetchVerifiedManifest(
         videoId,
         preferMuxed: true,
@@ -1337,6 +1354,7 @@ class YoutubeService {
   /// Non-priority: waits behind stream resolution, never bursts.
   Future<void> prefetchSearchPage(String query,
       {int page = 1, String? targetGenre}) async {
+    if (InnertubePlayer.instance.inBotCooldown) return;
     try {
       await searchVideosPage(query, page: page, targetGenre: targetGenre);
     } catch (_) {}
@@ -1352,6 +1370,7 @@ class YoutubeService {
     try {
       final stream = await InnertubePlayer.instance.resolve(
         videoId,
+        background: true,
         probe: (c) =>
             _probeStreamUrl(c.url, c.headers, totalBytes: c.contentLength),
       );
@@ -1368,6 +1387,7 @@ class YoutubeService {
           bitrate: stream.bitrate,
         );
       }
+      if (InnertubePlayer.instance.inBotCooldown) return null;
       // Fallback: explode manifest (may still cap, but last resort).
       final (manifest, client) = await _fetchManifestWithClient(videoId);
       if (manifest == null) return null;
