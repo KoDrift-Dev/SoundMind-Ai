@@ -170,6 +170,99 @@ class _OnlineMix {
   });
 }
 
+/// Thumbnail for an online track, derived from the video id when the
+/// stored/search thumbnail is missing (play-history entries often have
+/// a null thumbnailUrl, which left blank cards on the Online tab).
+String? _onlineThumbUrl(OnlineSearchResult track) {
+  final thumb = track.thumbnailUrl;
+  if (thumb != null && thumb.isNotEmpty) return thumb;
+  if (track.id.isNotEmpty && !track.id.contains('___')) {
+    return 'https://i.ytimg.com/vi/${track.id}/hqdefault.jpg';
+  }
+  return null;
+}
+
+/// Online artwork with hq -> mq fallback chain and a gradient
+/// placeholder, so a card never renders as an empty box.
+class _OnlineThumb extends StatelessWidget {
+  final OnlineSearchResult track;
+  final Color accentColor;
+  final double iconSize;
+  const _OnlineThumb({required this.track, required this.accentColor, this.iconSize = 24});
+
+  @override
+  Widget build(BuildContext context) {
+    final url = _onlineThumbUrl(track);
+    Widget placeholder() => Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: [
+                accentColor.withValues(alpha: 0.35),
+                accentColor.withValues(alpha: 0.12),
+              ],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+          ),
+          child: Icon(Icons.music_note_rounded, color: accentColor, size: iconSize),
+        );
+    if (url == null) return placeholder();
+    return Image.network(
+      url,
+      fit: BoxFit.cover,
+      gaplessPlayback: true,
+      errorBuilder: (_, __, ___) {
+        if (url.contains('hqdefault') && track.id.isNotEmpty) {
+          return Image.network(
+            'https://i.ytimg.com/vi/${track.id}/mqdefault.jpg',
+            fit: BoxFit.cover,
+            gaplessPlayback: true,
+            errorBuilder: (_, __, ___) => placeholder(),
+          );
+        }
+        return placeholder();
+      },
+    );
+  }
+}
+
+/// Shimmering skeleton block for Online sections while data loads,
+/// so the page never looks empty/broken on slow networks.
+class _OnlineSkeletonBox extends StatefulWidget {
+  final bool isDark;
+  final double? width;
+  final double? height;
+  final double radius;
+  const _OnlineSkeletonBox({required this.isDark, this.width, this.height, this.radius = 14});
+  @override
+  State<_OnlineSkeletonBox> createState() => _OnlineSkeletonBoxState();
+}
+
+class _OnlineSkeletonBoxState extends State<_OnlineSkeletonBox>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1100),
+  )..repeat(reverse: true);
+  @override
+  void dispose() { _c.dispose(); super.dispose(); }
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _c,
+      builder: (_, __) => Container(
+        width: widget.width,
+        height: widget.height,
+        decoration: BoxDecoration(
+          color: (widget.isDark ? Colors.white : Colors.black)
+              .withValues(alpha: 0.04 + _c.value * 0.05),
+          borderRadius: BorderRadius.circular(widget.radius),
+        ),
+      ),
+    );
+  }
+}
+
 // ─────────────────────────── Animated Home Icon ───────────────────────────
 
 class AnimatedHomeIcon extends StatefulWidget {
@@ -2032,7 +2125,7 @@ class _HomeScreenState extends State<HomeScreen>
                         const SizedBox(height: 16),
                         _ScanProgressBanner(accentColor: widget.accentColor),
                         _buildBody(isDark),
-                        const SizedBox(height: 120),
+                        const SizedBox(height: 190),
                       ],
                     ),
                   ),
@@ -2087,11 +2180,19 @@ class _HomeScreenState extends State<HomeScreen>
 
   Widget _buildTabContent(bool isDark) {
     if (_selectedTabIndex == 2) {
+      // Desi-first pills: PK audience sees Bollywood/Punjabi/Coke Studio
+      // before Pop/Rock/Classical (which used to lead the row).
+      const desiFirst = [
+        'Bollywood', 'Punjabi', 'Coke Studio', 'Qawali', 'Sufi',
+        'Ghazal', 'Indie', 'Lo-fi', 'Acoustic', 'Folk', 'Pop',
+      ];
+      final pillPool = _userPreferredGenres.isNotEmpty
+          ? _userPreferredGenres
+          : kBrowseGenres.where((g) => g != 'All' && g != 'Trending').toList();
       final singlesPills = [
         'All',
-        ...(_userPreferredGenres.isNotEmpty
-            ? _userPreferredGenres
-            : kBrowseGenres.where((g) => g != 'All' && g != 'Trending')),
+        ...desiFirst.where(pillPool.contains),
+        ...pillPool.where((g) => !desiFirst.contains(g)),
       ];
 
       // Dedicated Online tab: accessible even if local library is empty
@@ -2102,6 +2203,15 @@ class _HomeScreenState extends State<HomeScreen>
         onPlaySelected: widget.onPlaySelected,
         isShuffling: _isShuffling,
         onShuffleAll: _handleShuffleAll,
+        trendingTracks: () {
+          final seen = <String>{};
+          return [..._popularOnlinePool, ..._featuredOnlinePool, ..._onlineFeedPool]
+              .where((t) => seen.add(t.id))
+              .take(16)
+              .toList();
+        }(),
+        newReleases: _newReleasesPool,
+        isFeedLoading: _isMixesLoading || _isSinglesLoading,
         topTracks: _topTracks,
         isTopTracksLoading: _isTopTracksLoading,
         topTracksError: _topTracksError,
@@ -3245,6 +3355,9 @@ class _OnlineView extends StatelessWidget {
   final void Function(List<Track>, int) onPlaySelected;
   final bool isShuffling;
   final VoidCallback onShuffleAll;
+  final List<OnlineSearchResult> trendingTracks;
+  final List<OnlineSearchResult> newReleases;
+  final bool isFeedLoading;
   final List<OnlineSearchResult> topTracks;
   final bool isTopTracksLoading;
   final dynamic topTracksError;
@@ -3271,6 +3384,9 @@ class _OnlineView extends StatelessWidget {
     required this.onPlaySelected,
     required this.isShuffling,
     required this.onShuffleAll,
+    this.trendingTracks = const [],
+    this.newReleases = const [],
+    this.isFeedLoading = false,
     required this.topTracks,
     required this.isTopTracksLoading,
     required this.topTracksError,
@@ -3294,57 +3410,70 @@ class _OnlineView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final onlineAccent = OnlineTheme.accent(isDark);
+    // Dedup across strips so the same song does not repeat section to section.
+    final trendingIds = trendingTracks.map((t) => t.id).toSet();
+    final freshReleases =
+        newReleases.where((t) => !trendingIds.contains(t.id)).take(12).toList();
+
+    Widget trackStrip(List<OnlineSearchResult> tracks, {bool loading = false}) =>
+        _OnlineTopTracksStrip(
+          tracks: tracks,
+          isLoading: loading,
+          isDark: isDark,
+          accentColor: onlineAccent,
+          youtubeService: youtubeService,
+          onPlaySelected: onPlaySelected,
+          onTrackPlayed: onTrackPlayed,
+        );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // ── 1. Shuffle All Prominent Card ──
         _OnlineShuffleCard(
           isDark: isDark,
           isShuffling: isShuffling,
           onShuffle: onShuffleAll,
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 24),
 
-        // ── 2. Your Top Tracks (Hidden if history is empty) ──
-        if (topTracksError != null)
-          OnlineSectionErrorWidget(
-            error: topTracksError,
-            onRetry: onRetryTopTracks,
-          )
-        else if (isTopTracksLoading || topTracks.isNotEmpty) ...[
-          _OnlineSectionHeader(
-            label: 'Your Top Tracks',
-            icon: Icons.local_fire_department_rounded,
-            accentColor: onlineAccent,
-            isDark: isDark,
+        // Trending first: fills the page immediately from the already
+        // loaded feed pool (no extra network burst), PK/Bollywood mix.
+        _OnlineSectionHeader(
+          label: 'Trending in Pakistan & Bollywood',
+          icon: Icons.local_fire_department_rounded,
+          accentColor: onlineAccent,
+          isDark: isDark,
+        ),
+        const SizedBox(height: 12),
+        if (trendingTracks.isNotEmpty)
+          trackStrip(trendingTracks)
+        else if (isFeedLoading)
+          trackStrip(const [], loading: true)
+        else
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Text(
+              'Trending tracks will appear here once you are online.',
+              style: TextStyle(
+                fontFamily: AppTypography.uiFont,
+                fontSize: 12.5,
+                color: isDark ? Colors.white60 : const Color(0xFF64748B),
+              ),
+            ),
           ),
-          const SizedBox(height: 12),
-          _OnlineTopTracksStrip(
-            tracks: topTracks,
-            isLoading: isTopTracksLoading,
-            isDark: isDark,
-            accentColor: onlineAccent,
-            youtubeService: youtubeService,
-            onPlaySelected: onPlaySelected,
-            onTrackPlayed: onTrackPlayed,
-          ),
-          const SizedBox(height: 16),
-        ],
+        const SizedBox(height: 24),
 
-        // ── 3. Mixes Section ──
+        // Curated mixes as a 2-column grid (was a horizontal paired row
+        // that left half the section empty with a single mix).
         _OnlineSectionHeader(
           label: 'Curated Mixes',
           icon: Icons.album_rounded,
           accentColor: onlineAccent,
           isDark: isDark,
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
         if (mixesError != null)
-          OnlineSectionErrorWidget(
-            error: mixesError,
-            onRetry: onRetryMixes,
-          )
+          OnlineSectionErrorWidget(error: mixesError, onRetry: onRetryMixes)
         else
           _OnlineMixesRow(
             mixes: mixes,
@@ -3363,17 +3492,42 @@ class _OnlineView extends StatelessWidget {
               );
             },
           ),
-        const SizedBox(height: 32),
+        const SizedBox(height: 24),
 
-        // ── 4. Singles & Fresh Tracks Section ──
+        // Your history, only when it exists; a single track no longer
+        // leaves a big empty strip at the top of the page.
+        if (topTracksError == null &&
+            (isTopTracksLoading || topTracks.isNotEmpty)) ...[
+          _OnlineSectionHeader(
+            label: topTracks.length >= 4 ? 'Your Top Tracks' : 'Recently Played',
+            icon: Icons.history_rounded,
+            accentColor: onlineAccent,
+            isDark: isDark,
+          ),
+          const SizedBox(height: 12),
+          trackStrip(topTracks, loading: isTopTracksLoading),
+          const SizedBox(height: 24),
+        ],
+
+        if (freshReleases.isNotEmpty) ...[
+          _OnlineSectionHeader(
+            label: 'New Releases',
+            icon: Icons.new_releases_rounded,
+            accentColor: onlineAccent,
+            isDark: isDark,
+          ),
+          const SizedBox(height: 12),
+          trackStrip(freshReleases),
+          const SizedBox(height: 24),
+        ],
+
         _OnlineSectionHeader(
           label: 'Singles & Fresh Tracks',
           icon: Icons.music_note_rounded,
           accentColor: onlineAccent,
           isDark: isDark,
         ),
-        const SizedBox(height: 14),
-        // Genre filter pills
+        const SizedBox(height: 12),
         SizedBox(
           height: 38,
           child: ListView.separated(
@@ -3424,10 +3578,7 @@ class _OnlineView extends StatelessWidget {
         ),
         const SizedBox(height: 16),
         if (singlesError != null)
-          OnlineSectionErrorWidget(
-            error: singlesError,
-            onRetry: onRetrySingles,
-          )
+          OnlineSectionErrorWidget(error: singlesError, onRetry: onRetrySingles)
         else
           _OnlineSinglesGrid(
             singles: singles,
@@ -3678,32 +3829,33 @@ class _OnlineTopTracksStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     if (isLoading && tracks.isEmpty) {
       return SizedBox(
-        height: 142,
+        height: 168,
         child: ListView.separated(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 20),
-          itemCount: 4,
-          separatorBuilder: (_, __) => const SizedBox(width: 10),
-          itemBuilder: (_, __) => Container(
-            width: 94,
-            decoration: BoxDecoration(
-              color: isDark
-                  ? Colors.white.withValues(alpha: 0.05)
-                  : Colors.black.withValues(alpha: 0.05),
-              borderRadius: BorderRadius.circular(14),
-            ),
+          itemCount: 5,
+          separatorBuilder: (_, __) => const SizedBox(width: 12),
+          itemBuilder: (_, __) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _OnlineSkeletonBox(isDark: isDark, width: 118, height: 118, radius: 16),
+              const SizedBox(height: 8),
+              _OnlineSkeletonBox(isDark: isDark, width: 96, height: 11, radius: 4),
+              const SizedBox(height: 6),
+              _OnlineSkeletonBox(isDark: isDark, width: 64, height: 10, radius: 4),
+            ],
           ),
         ),
       );
     }
 
     return SizedBox(
-      height: 142,
+      height: 168,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 20),
         itemCount: tracks.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 10),
+        separatorBuilder: (_, __) => const SizedBox(width: 12),
         itemBuilder: (context, index) {
           final track = tracks[index];
           return GestureDetector(
@@ -3720,13 +3872,13 @@ class _OnlineTopTracksStrip extends StatelessWidget {
               }
             },
             child: SizedBox(
-              width: 94,
+              width: 118,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Container(
-                    width: 94,
-                    height: 94,
+                    width: 118,
+                    height: 118,
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(
@@ -3746,20 +3898,7 @@ class _OnlineTopTracksStrip extends StatelessWidget {
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          if (track.thumbnailUrl != null && track.thumbnailUrl!.isNotEmpty)
-                            Image.network(
-                              track.thumbnailUrl!,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, _, _) => Container(
-                                color: accentColor.withValues(alpha: 0.15),
-                                child: Icon(Icons.music_note_rounded, color: accentColor, size: 20),
-                              ),
-                            )
-                          else
-                            Container(
-                              color: accentColor.withValues(alpha: 0.15),
-                              child: Icon(Icons.music_note_rounded, color: accentColor, size: 20),
-                            ),
+                          _OnlineThumb(track: track, accentColor: accentColor, iconSize: 30),
                           // 3-dot options menu button in top-left
                           Positioned(
                             top: 4,
@@ -3953,12 +4092,8 @@ void _showMixDetailSheet({
                         ),
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(14),
-                          child: mix.tracks.isNotEmpty && mix.tracks.first.thumbnailUrl != null
-                              ? Image.network(
-                                  mix.tracks.first.thumbnailUrl!,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, _, _) => Icon(Icons.album_rounded, color: accentColor, size: 28),
-                                )
+                          child: mix.tracks.isNotEmpty
+                              ? _OnlineThumb(track: mix.tracks.first, accentColor: accentColor, iconSize: 28)
                               : Icon(Icons.album_rounded, color: accentColor, size: 28),
                         ),
                       ),
@@ -4052,13 +4187,7 @@ void _showMixDetailSheet({
                           ),
                           child: ClipRRect(
                             borderRadius: BorderRadius.circular(10),
-                            child: track.thumbnailUrl != null && track.thumbnailUrl!.isNotEmpty
-                                ? Image.network(
-                                    track.thumbnailUrl!,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (_, _, _) => Icon(Icons.music_note_rounded, color: accentColor, size: 20),
-                                  )
-                                : Icon(Icons.music_note_rounded, color: accentColor, size: 20),
+                            child: _OnlineThumb(track: track, accentColor: accentColor, iconSize: 20),
                           ),
                         ),
                         title: Text(
@@ -4137,47 +4266,27 @@ class _OnlineMixesRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 2-column grid: fills the width even with 1-2 mixes, no empty half.
     if (isLoading && mixes.isEmpty) {
-      return SizedBox(
-        height: 174,
-        child: ListView.separated(
-          scrollDirection: Axis.horizontal,
-          physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          itemCount: 2,
-          separatorBuilder: (_, _) => const SizedBox(width: 10),
-          itemBuilder: (_, _) => Column(
-            children: [
-              Container(
-                width: 164,
-                height: 82,
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.05)
-                      : Colors.black.withValues(alpha: 0.05),
-                  borderRadius: BorderRadius.circular(16),
-                ),
-              ),
-              const SizedBox(height: 10),
-              Container(
-                width: 164,
-                height: 82,
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.05)
-                      : Colors.black.withValues(alpha: 0.05),
-                  borderRadius: BorderRadius.circular(16),
-                ),
-              ),
-            ],
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 2,
+            crossAxisSpacing: 12,
+            mainAxisSpacing: 12,
+            mainAxisExtent: 86,
           ),
+          itemCount: 4,
+          itemBuilder: (_, __) => _OnlineSkeletonBox(isDark: isDark, radius: 16),
         ),
       );
     }
-
     if (mixes.isEmpty) {
       return Container(
-        height: 100,
+        height: 86,
         margin: const EdgeInsets.symmetric(horizontal: 20),
         decoration: BoxDecoration(
           color: isDark ? Colors.white.withValues(alpha: 0.04) : Colors.white.withValues(alpha: 0.7),
@@ -4194,47 +4303,24 @@ class _OnlineMixesRow extends StatelessWidget {
         ),
       );
     }
-
-    // Pair mixes into columns of 2: 2 rows x 2 columns = 4 cards in one view
-    final int columnCount = (mixes.length / 2).ceil();
-
-    return SizedBox(
-      height: 174,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-        padding: const EdgeInsets.symmetric(horizontal: 20),
-        itemCount: columnCount,
-        separatorBuilder: (_, _) => const SizedBox(width: 10),
-        itemBuilder: (context, colIndex) {
-          final topIndex = colIndex * 2;
-          final bottomIndex = topIndex + 1;
-
-          final topMix = topIndex < mixes.length ? mixes[topIndex] : null;
-          final bottomMix = bottomIndex < mixes.length ? mixes[bottomIndex] : null;
-
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (topMix != null)
-                _OnlineMixCard(
-                  mix: topMix,
-                  isDark: isDark,
-                  accentColor: accentColor,
-                  onTap: () => onTapMix(topMix),
-                ),
-              if (bottomMix != null) ...[
-                const SizedBox(height: 10),
-                _OnlineMixCard(
-                  mix: bottomMix,
-                  isDark: isDark,
-                  accentColor: accentColor,
-                  onTap: () => onTapMix(bottomMix),
-                ),
-              ],
-            ],
-          );
-        },
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: GridView.builder(
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 2,
+          crossAxisSpacing: 12,
+          mainAxisSpacing: 12,
+          mainAxisExtent: 86,
+        ),
+        itemCount: mixes.length,
+        itemBuilder: (context, i) => _OnlineMixCard(
+          mix: mixes[i],
+          isDark: isDark,
+          accentColor: accentColor,
+          onTap: () => onTapMix(mixes[i]),
+        ),
       ),
     );
   }
@@ -4255,13 +4341,10 @@ class _OnlineMixCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final thumb = mix.tracks.isNotEmpty ? mix.tracks.first.thumbnailUrl : null;
-
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        width: 164,
-        height: 82,
+        height: 86,
         padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
           color: isDark
@@ -4295,16 +4378,8 @@ class _OnlineMixCard extends StatelessWidget {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    if (thumb != null && thumb.isNotEmpty)
-                      Image.network(
-                        thumb,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => Icon(
-                          Icons.album_rounded,
-                          color: accentColor,
-                          size: 24,
-                        ),
-                      )
+                    if (mix.tracks.isNotEmpty)
+                      _OnlineThumb(track: mix.tracks.first, accentColor: accentColor)
                     else
                       Icon(Icons.album_rounded, color: accentColor, size: 24),
                     Center(
@@ -4420,7 +4495,7 @@ class _OnlineSinglesGrid extends StatelessWidget {
             mainAxisSpacing: 12,
             childAspectRatio: 0.74,
           ),
-          itemCount: 4,
+          itemCount: 6,
           itemBuilder: (_, __) => _OnlineSkeletonCard(isDark: isDark),
         ),
       );
@@ -4537,14 +4612,7 @@ class _OnlineSingleCard extends StatelessWidget {
                 children: [
                   ClipRRect(
                     borderRadius: BorderRadius.circular(12),
-                    child: track.thumbnailUrl != null && track.thumbnailUrl!.isNotEmpty
-                        ? Image.network(
-                            track.thumbnailUrl!,
-                            fit: BoxFit.cover,
-                            gaplessPlayback: true,
-                            errorBuilder: (_, __, ___) => _singlePlaceholder(),
-                          )
-                        : _singlePlaceholder(),
+                    child: _OnlineThumb(track: track, accentColor: accentColor, iconSize: 32),
                   ),
                   // Duration / Online badge
                   Positioned(
@@ -4675,10 +4743,6 @@ class _OnlineSingleCard extends StatelessWidget {
     );
   }
 
-  Widget _singlePlaceholder() => Container(
-        color: accentColor.withValues(alpha: 0.12),
-        child: Icon(Icons.music_note_rounded, color: accentColor, size: 28),
-      );
 }
 
 class _OnlineSkeletonCard extends StatelessWidget {
