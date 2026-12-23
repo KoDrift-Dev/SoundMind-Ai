@@ -779,6 +779,9 @@ class _HomeScreenState extends State<HomeScreen>
   List<OnlineSearchResult> _moreForYouPool = [];
   int _moreForYouPage = 1;
   bool _isLoadingMoreForYou = false;
+  DateTime? _lastLoadMoreForYouAt;
+  DateTime? _lastLoadMoreSinglesAt;
+  int _moreForYouQueryIndex = 0;
   final YoutubeService _youtubeService = YoutubeService();
 
   // Online Tab dedicated state
@@ -1284,9 +1287,19 @@ class _HomeScreenState extends State<HomeScreen>
 
   /// Infinite tail: next page of personalized (or general trending)
   /// queries, appended deduped + taste-ranked. Triggered by scroll.
+  /// Paced: one query per page, at least 2.5s between pages, and the
+  /// search slot already serializes requests — scrolling fast must
+  /// never burst YouTube and re-flag the IP.
   Future<void> _loadMoreForYou() async {
     if (_isLoadingMoreForYou || _selectedTabIndex != 0) return;
-    _isLoadingMoreForYou = true;
+    final now = DateTime.now();
+    if (_lastLoadMoreForYouAt != null &&
+        now.difference(_lastLoadMoreForYouAt!) <
+            const Duration(milliseconds: 2500)) {
+      return;
+    }
+    _lastLoadMoreForYouAt = now;
+    if (mounted) setState(() => _isLoadingMoreForYou = true);
     try {
       final taste = TasteProfileService.instance;
       await taste.ensureLoaded();
@@ -1297,30 +1310,36 @@ class _HomeScreenState extends State<HomeScreen>
               'trending Pakistani and Indian hit songs latest',
               'new songs 2026 Bollywood Punjabi hits',
               'Coke Studio Pakistan hit songs',
+              'latest Punjabi hit songs',
+              'Bollywood romantic hit songs',
             ];
       _moreForYouPage++;
-      final results = await Future.wait(
-        effective.take(2).map((q) => _safeFeedSearch(
-              _youtubeService.searchVideosPage(q,
-                  page: _moreForYouPage, targetGenre: 'Trending'),
-              'MoreForYou "$q"',
-            )),
+      final query = effective[_moreForYouQueryIndex % effective.length];
+      _moreForYouQueryIndex++;
+      final results = await _safeFeedSearch(
+        _youtubeService.searchVideosPage(query,
+            page: _moreForYouPage, targetGenre: 'Trending'),
+        'MoreForYou "$query"',
       );
       if (!mounted) return;
       final existing = {
         ..._moreForYouPool.map((t) => t.id),
         ..._onlineFeedPool.map((t) => t.id),
       };
-      final fresh = taste
-          .rankOnline(results.expand((r) => r).toList(), sourceBoost: 3)
-          .where((t) => !existing.contains(t.id))
-          .toList();
+      final fresh = dedupeSameSongs(
+        taste
+            .rankOnline(results, sourceBoost: 3)
+            .where((t) => !existing.contains(t.id))
+            .toList(),
+        titleOf: (t) => t.title,
+        avoidTitles: _moreForYouPool.reversed.take(60).map((t) => t.title).toList(),
+      );
       if (fresh.isNotEmpty) {
         setState(() => _moreForYouPool = [..._moreForYouPool, ...fresh]);
       }
     } catch (_) {
     } finally {
-      _isLoadingMoreForYou = false;
+      if (mounted) setState(() => _isLoadingMoreForYou = false);
     }
   }
 
@@ -1587,17 +1606,39 @@ class _HomeScreenState extends State<HomeScreen>
       final page = _rotateFeedPage(_lastSinglesPage);
       _lastSinglesPage = page;
 
-      final results = await _youtubeService
+      var results = await _youtubeService
           .searchVideosPage(_singlesQuery(),
               page: page, targetGenre: _selectedSinglesGenre)
           .timeout(const Duration(seconds: 20), onTimeout: () => []);
+      var effectivePage = page;
+      if (results.isEmpty && page != 1) {
+        // Rotated deep page came back empty (continuation walk
+        // failed / timed out): page 1 is cached and reliable.
+        results = await _youtubeService
+            .searchVideosPage(_singlesQuery(),
+                page: 1, targetGenre: _selectedSinglesGenre)
+            .timeout(const Duration(seconds: 20), onTimeout: () => []);
+        effectivePage = 1;
+      }
+      if (results.isEmpty) {
+        // Still nothing from search: seed from the feed pools the
+        // user can already see, instead of "No singles available"
+        // while Trending above is full of songs.
+        final seen = <String>{};
+        results = [
+          ..._popularOnlinePool,
+          ..._featuredOnlinePool,
+          ..._onlineFeedPool,
+        ].where((t) => seen.add(t.id)).take(20).toList();
+        effectivePage = 1;
+      }
 
       if (mounted) {
         final fresh = _dropPreviouslyShown(results, 8, _lastSinglesIds);
         setState(() {
           _singles = fresh;
           _isSinglesLoading = false;
-          _singlesPage = page;
+          _singlesPage = effectivePage;
         });
         _lastSinglesIds = fresh.map((t) => t.id).toSet();
       }
@@ -1617,26 +1658,42 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Future<void> _loadMoreSingles() async {
-    if (_isSinglesLoadingMore || _isSinglesLoading || _singles.isEmpty) return;
+    if (_isSinglesLoadingMore || _isSinglesLoading) return;
+    if (_singles.isEmpty) {
+      _loadSingles();
+      return;
+    }
+    final now = DateTime.now();
+    if (_lastLoadMoreSinglesAt != null &&
+        now.difference(_lastLoadMoreSinglesAt!) <
+            const Duration(seconds: 2)) {
+      return;
+    }
+    _lastLoadMoreSinglesAt = now;
     setState(() => _isSinglesLoadingMore = true);
     try {
-      // Real pagination: fetch the next result page of the same query.
-      // (The old code appended "page N" to the query text, which YouTube
-      // mostly ignores, so it returned the same songs again.)
-      final page = _singlesPage + 1;
-
-      final more = await _youtubeService
-          .searchVideosPage(_singlesQuery(),
-              page: page, targetGenre: _selectedSinglesGenre)
-          .timeout(const Duration(seconds: 20), onTimeout: () => []);
-
-      if (mounted) {
+      // Real pagination of the same query, one page at a time. If a
+      // page returns only duplicates, walk one more page (paced)
+      // instead of stopping the feed.
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final page = _singlesPage + 1;
+        final more = await _youtubeService
+            .searchVideosPage(_singlesQuery(),
+                page: page, targetGenre: _selectedSinglesGenre)
+            .timeout(const Duration(seconds: 20), onTimeout: () => []);
+        if (!mounted) return;
         final existingIds = _singles.map((s) => s.id).toSet();
-        final filtered = more.where((s) => !existingIds.contains(s.id)).toList();
+        final filtered = dedupeSameSongs(
+          more.where((s) => !existingIds.contains(s.id)).toList(),
+          titleOf: (t) => t.title,
+          avoidTitles: _singles.reversed.take(60).map((t) => t.title).toList(),
+        );
         setState(() {
           _singles.addAll(filtered);
           _singlesPage = page;
         });
+        if (filtered.isNotEmpty) break;
+        await Future.delayed(const Duration(milliseconds: 800));
       }
     } catch (_) {
     } finally {
@@ -2134,9 +2191,18 @@ class _HomeScreenState extends State<HomeScreen>
               onRefresh: _handlePullToRefresh,
               child: NotificationListener<ScrollNotification>(
                 onNotification: (notification) {
-                  if (notification.metrics.pixels >=
-                      notification.metrics.maxScrollExtent - 900) {
-                    _loadMoreForYou();
+                  // The outer scroll view is the only real scroller;
+                  // inner grids are shrink-wrapped and never receive
+                  // these notifications (that is why Online Singles
+                  // never loaded more). Drive both tabs from here,
+                  // early enough that the next page lands before the
+                  // user hits the bottom.
+                  if (notification.metrics.extentAfter < 1400) {
+                    if (_selectedTabIndex == 0) {
+                      _loadMoreForYou();
+                    } else if (_selectedTabIndex == 2) {
+                      _loadMoreSingles();
+                    }
                   }
                   return false;
                 },
@@ -2238,7 +2304,7 @@ class _HomeScreenState extends State<HomeScreen>
           final seen = <String>{};
           return [..._popularOnlinePool, ..._featuredOnlinePool, ..._onlineFeedPool]
               .where((t) => seen.add(t.id))
-              .take(16)
+              .take(24)
               .toList();
         }(),
         trendingLabel: _trendingLabel,
@@ -2263,6 +2329,7 @@ class _HomeScreenState extends State<HomeScreen>
           _loadSingles(refresh: true);
         },
         onLoadMoreSingles: _loadMoreSingles,
+        isSinglesLoadingMore: _isSinglesLoadingMore,
         onTrackPlayed: (t) => _recordOnlinePlayHistory(t, genre: _selectedSinglesGenre),
       );
     }
@@ -2333,6 +2400,7 @@ class _HomeScreenState extends State<HomeScreen>
       topGenrePool: _topGenrePool,
       topGenreLabel: _topGenreLabel,
       moreForYouPool: _moreForYouPool,
+      isLoadingMoreForYou: _isLoadingMoreForYou,
       youtubeService: _youtubeService,
       onPlaySelected: widget.onPlaySelected,
       onNavigateToLibrary: widget.onNavigateToLibrary,
@@ -2882,6 +2950,7 @@ class _HomeBody extends StatelessWidget {
   final List<OnlineSearchResult> topGenrePool;
   final String? topGenreLabel;
   final List<OnlineSearchResult> moreForYouPool;
+  final bool isLoadingMoreForYou;
   final YoutubeService youtubeService;
   final void Function(List<Track>, int) onPlaySelected;
   final void Function(String?) onNavigateToLibrary;
@@ -2911,6 +2980,7 @@ class _HomeBody extends StatelessWidget {
     this.topGenrePool = const [],
     this.topGenreLabel,
     this.moreForYouPool = const [],
+    this.isLoadingMoreForYou = false,
     required this.youtubeService,
     required this.onPlaySelected,
     required this.onNavigateToLibrary,
@@ -3013,7 +3083,7 @@ class _HomeBody extends StatelessWidget {
     final topGenreItems = topGenreLabel == null
         ? const <_HomeFeedItem>[]
         : onlineSection(topGenrePool, 15);
-    final moreForYouItems = onlineSection(moreForYouPool, 60);
+    final moreForYouItems = onlineSection(moreForYouPool, 400);
 
     // Recordings
     final recordings = groupedCollections['Recordings'] ?? [];
@@ -3190,20 +3260,33 @@ class _HomeBody extends StatelessWidget {
         ],
 
         // Infinite tail — grows as the user scrolls (see _loadMoreForYou).
-        if (moreForYouItems.isNotEmpty) ...[
+        if (moreForYouItems.isNotEmpty || isLoadingMoreForYou) ...[
           _SectionLabel(
             label: 'More For You',
             icon: Icons.all_inclusive_rounded,
             accentColor: accentColor,
           ),
           const SizedBox(height: 14),
-          _MusicListSection(
-            items: moreForYouItems,
-            localTracks: const [],
-            accentColor: accentColor,
-            youtubeService: youtubeService,
-            onPlaySelected: onPlaySelected,
-          ),
+          if (moreForYouItems.isNotEmpty)
+            _MusicListSection(
+              items: moreForYouItems,
+              localTracks: const [],
+              accentColor: accentColor,
+              youtubeService: youtubeService,
+              onPlaySelected: onPlaySelected,
+            ),
+          if (isLoadingMoreForYou)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Center(
+                child: SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2.5, color: accentColor),
+                ),
+              ),
+            ),
           const SizedBox(height: 32),
         ],
 
@@ -3398,6 +3481,7 @@ class _OnlineView extends StatelessWidget {
   final String selectedSinglesGenre;
   final ValueChanged<String> onSelectSinglesGenre;
   final VoidCallback onLoadMoreSingles;
+  final bool isSinglesLoadingMore;
   final ValueChanged<OnlineSearchResult> onTrackPlayed;
 
   const _OnlineView({
@@ -3423,6 +3507,7 @@ class _OnlineView extends StatelessWidget {
     required this.selectedSinglesGenre,
     required this.onSelectSinglesGenre,
     required this.onLoadMoreSingles,
+    this.isSinglesLoadingMore = false,
     required this.onTrackPlayed,
   });
 
@@ -3577,6 +3662,7 @@ class _OnlineView extends StatelessWidget {
             onPlaySelected: onPlaySelected,
             onTrackPlayed: onTrackPlayed,
             onLoadMore: onLoadMoreSingles,
+            isLoadingMore: isSinglesLoadingMore,
           ),
       ],
     );
@@ -4457,6 +4543,7 @@ class _OnlineSinglesGrid extends StatelessWidget {
   final void Function(List<Track>, int) onPlaySelected;
   final ValueChanged<OnlineSearchResult> onTrackPlayed;
   final VoidCallback onLoadMore;
+  final bool isLoadingMore;
 
   const _OnlineSinglesGrid({
     required this.singles,
@@ -4467,6 +4554,7 @@ class _OnlineSinglesGrid extends StatelessWidget {
     required this.onPlaySelected,
     required this.onTrackPlayed,
     required this.onLoadMore,
+    this.isLoadingMore = false,
   });
 
   @override
@@ -4509,14 +4597,12 @@ class _OnlineSinglesGrid extends StatelessWidget {
       );
     }
 
-    return NotificationListener<ScrollNotification>(
-      onNotification: (notif) {
-        if (notif.metrics.extentAfter < 400) {
-          onLoadMore();
-        }
-        return false;
-      },
-      child: Padding(
+    // Load-more is driven by the outer scroll view (see HomeScreen
+    // build): this grid is shrink-wrapped/non-scrollable, so a
+    // NotificationListener here never fires.
+    return Column(
+      children: [
+        Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20),
         child: GridView.builder(
           shrinkWrap: true,
@@ -4549,7 +4635,20 @@ class _OnlineSinglesGrid extends StatelessWidget {
             );
           },
         ),
-      ),
+        ),
+        if (isLoadingMore)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: Center(
+              child: SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(
+                    strokeWidth: 2.5, color: accentColor),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

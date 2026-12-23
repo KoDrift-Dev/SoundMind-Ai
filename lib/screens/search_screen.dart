@@ -133,6 +133,7 @@ class _SearchScreenState extends State<SearchScreen>
   bool _isBrowseLoadingMore = false;
   String? _browseError;
   int _browsePage = 0; // track how many pages/queries have been loaded
+  int _browseEmptyPages = 0;
   final ScrollController _browseScrollController = ScrollController();
   final ScrollController _onlineResultsScrollController = ScrollController();
   bool _isOnlineSearchLoadingMore = false;
@@ -179,9 +180,7 @@ class _SearchScreenState extends State<SearchScreen>
   void _onBrowseScroll() {
     if (!_browseScrollController.hasClients) return;
     final pos = _browseScrollController.position;
-    if (pos.maxScrollExtent > 300 &&
-        pos.pixels > 100 &&
-        pos.pixels >= pos.maxScrollExtent - 300) {
+    if (pos.maxScrollExtent > 300 && pos.extentAfter < 1200) {
       if (!_isBrowseLoadingMore && !_isBrowseLoading && _browseResults.isNotEmpty) {
         _loadBrowseFeed(_selectedGenre, loadMore: true);
       }
@@ -210,9 +209,7 @@ class _SearchScreenState extends State<SearchScreen>
   void _onOnlineSearchScroll() {
     if (!_onlineResultsScrollController.hasClients || _isOnlineSearchLoadingMore) return;
     final pos = _onlineResultsScrollController.position;
-    if (pos.maxScrollExtent > 200 &&
-        pos.pixels > 100 &&
-        pos.pixels >= pos.maxScrollExtent - 300) {
+    if (pos.maxScrollExtent > 200 && pos.extentAfter < 1200) {
       if (!_isOnlineSearchLoadingMore && !_isOnlineLoading && _onlineResults.isNotEmpty) {
         _loadMoreOnlineSearchResults();
       }
@@ -223,14 +220,20 @@ class _SearchScreenState extends State<SearchScreen>
     if (_isOnlineSearchLoadingMore || _isOnlineLoading || _onlineResults.isEmpty) return;
     setState(() => _isOnlineSearchLoadingMore = true);
     try {
-      final more = await _youtubeService.loadMoreSearchVideos();
-      if (!mounted) return;
-      if (more.isNotEmpty) {
+      // One page at a time (search slot serializes); if a page is
+      // all duplicates, walk one more page instead of dead-ending
+      // the feed like a finished list.
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final more = await _youtubeService.loadMoreSearchVideos();
+        if (!mounted) return;
         final existingIds = _onlineResults.map((r) => r.id).toSet();
-        final filtered = more.where((r) => !existingIds.contains(r.id)).toList();
-        setState(() {
-          _onlineResults.addAll(filtered);
-        });
+        final filtered =
+            more.where((r) => !existingIds.contains(r.id)).toList();
+        if (filtered.isNotEmpty) {
+          setState(() => _onlineResults.addAll(filtered));
+          break;
+        }
+        await Future.delayed(const Duration(milliseconds: 700));
       }
     } catch (e) {
       debugPrint('SearchScreen: Error loading more search results: $e');
@@ -465,9 +468,28 @@ class _SearchScreenState extends State<SearchScreen>
           _browseResults.addAll(newResults);
           _browsePage++;
           _isBrowseLoadingMore = false;
+          if (newResults.isNotEmpty) _browseEmptyPages = 0;
+          if (newResults.isEmpty && ++_browseEmptyPages <= 3) {
+            // Duplicate-only page: keep walking (paced, capped) so
+            // the discovery feed does not stop early — but never
+            // loop requests forever at the true end.
+            Future.delayed(const Duration(milliseconds: 700), () {
+              if (mounted && _selectedGenre == genre) {
+                _loadBrowseFeed(genre, loadMore: true);
+              }
+            });
+          }
         } else {
           _browseResults = results!;
           _isBrowseLoading = false;
+          _browseEmptyPages = 0;
+          if (results.length < 15 && results.isNotEmpty) {
+            Future.delayed(const Duration(milliseconds: 600), () {
+              if (mounted && _selectedGenre == genre) {
+                _loadBrowseFeed(genre, loadMore: true);
+              }
+            });
+          }
         }
         debugPrint('Browse feed: genre="$genre", page=$_browsePage, count=${_browseResults.length}');
       });
@@ -707,6 +729,15 @@ class _SearchScreenState extends State<SearchScreen>
         });
         if (results.isNotEmpty) {
           _saveSearchHistory(value);
+        }
+        if (results.length < 15) {
+          // Short first page: pre-load the next one (paced) so
+          // scrolling has somewhere to go, YouTube-style.
+          Future.delayed(const Duration(milliseconds: 600), () {
+            if (mounted && _query == value) {
+              _loadMoreOnlineSearchResults();
+            }
+          });
         }
       } else {
         setState(() {

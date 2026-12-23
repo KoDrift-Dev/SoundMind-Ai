@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
-import 'package:flutter/foundation.dart' show compute;
+import 'package:flutter/foundation.dart' show compute, visibleForTesting;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 /// One page of Innertube search results: the videos plus the token needed
@@ -155,6 +155,62 @@ class InnertubeSearchClient {
     return data;
   }
 
+  @visibleForTesting
+  static Map<String, dynamic> parseSearchResponseForTest(
+          Map<String, dynamic> data) =>
+      _parseSearchResponse(data);
+
+  @visibleForTesting
+  static Map<String, dynamic> parseContinuationResponseForTest(
+          Map<String, dynamic> data) =>
+      _parseContinuationResponse(data);
+
+  /// Recursive supplement: YouTube moves the continuation token
+  /// around (inside itemSectionRenderer contents, shelf renderers,
+  /// reloadContinuationItemsCommand...). When the targeted parse
+  /// finds no token or no videos, walk the whole tree so infinite
+  /// scroll does not silently stop after the first page.
+  static void _walkForVideosAndToken(
+    dynamic node,
+    List<Map<String, dynamic>> videos,
+    Set<String> seenIds,
+    void Function(String) onToken,
+  ) {
+    if (node is Map) {
+      if (node.containsKey('videoRenderer')) {
+        final video = _parseVideoItem(node);
+        if (video != null && seenIds.add(video['id'] as String)) {
+          videos.add(video);
+        }
+      }
+      final cont = node['continuationItemRenderer'];
+      if (cont is Map) {
+        final token = cont['continuationEndpoint']?['continuationCommand']
+            ?['token'];
+        if (token is String && token.isNotEmpty) onToken(token);
+      }
+      for (final value in node.values) {
+        _walkForVideosAndToken(value, videos, seenIds, onToken);
+      }
+    } else if (node is List) {
+      for (final value in node) {
+        _walkForVideosAndToken(value, videos, seenIds, onToken);
+      }
+    }
+  }
+
+  static Map<String, dynamic> _supplement(
+      Map<String, dynamic> data, Map<String, dynamic> parsed) {
+    final videos = (parsed['videos'] as List).cast<Map<String, dynamic>>();
+    var token = parsed['token'] as String?;
+    if (videos.isNotEmpty && token != null && token.isNotEmpty) {
+      return parsed;
+    }
+    final seenIds = videos.map((v) => v['id'] as String).toSet();
+    _walkForVideosAndToken(data, videos, seenIds, (t) => token ??= t);
+    return {'videos': videos, 'token': token};
+  }
+
   static Map<String, dynamic> _parseSearchResponse(Map<String, dynamic> data) {
     final videos = <Map<String, dynamic>>[];
     String? token;
@@ -174,7 +230,7 @@ class InnertubeSearchClient {
                 as String?;
       }
     }
-    return {'videos': videos, 'token': token};
+    return _supplement(data, {'videos': videos, 'token': token});
   }
 
   static Map<String, dynamic> _parseContinuationResponse(
@@ -210,7 +266,7 @@ class InnertubeSearchClient {
         if (video != null) videos.add(video);
       }
     }
-    return {'videos': videos, 'token': token};
+    return _supplement(data, {'videos': videos, 'token': token});
   }
 
   static List<dynamic> _sectionContents(Map<String, dynamic> data) {

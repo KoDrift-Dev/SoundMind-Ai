@@ -244,6 +244,42 @@ class AudioScannerService extends ChangeNotifier {
   static final AudioScannerService instance = AudioScannerService._internal();
 
   static const String _prefKeyCheckpoint = 'sm_scan_checkpoint';
+  static const String _prefKeySeenPaths = 'sm_scan_seen_paths_v1';
+  static const String _prefKeyPermissionRequested =
+      'sm_audio_permission_requested';
+
+  /// True when the audio permission has been asked at least once
+  /// (first-open prompt or a Grant tap). Used so the first-open
+  /// prompt happens exactly once; after a denial the Offline tab's
+  /// Grant Access button is the way back in.
+  Future<bool> hasRequestedPermissionBefore() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(_prefKeyPermissionRequested) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> markPermissionRequested() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefKeyPermissionRequested, true);
+    } catch (_) {}
+  }
+
+  /// A path counts as new only when the last completed scan/check
+  /// never saw it AND it is not already in the library database.
+  /// (The old check compared MediaStore against the DB only, so
+  /// files in excluded folders — never inserted — looked "new" on
+  /// every launch and triggered a full scan every time.)
+  static bool hasUnseenPaths(
+    Set<String> seenPaths,
+    Set<String> currentPaths,
+    Set<String> knownInDb,
+  ) =>
+      currentPaths.any(
+          (p) => !seenPaths.contains(p) && !knownInDb.contains(p));
   static const int _batchSize = 100;
 
   final OnAudioQuery _audioQuery = OnAudioQuery();
@@ -323,7 +359,7 @@ class AudioScannerService extends ChangeNotifier {
     }
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('sm_audio_permission_requested', true);
+      await prefs.setBool(_prefKeyPermissionRequested, true);
     } catch (_) {}
 
     bool hasPermission = false;
@@ -428,8 +464,10 @@ class AudioScannerService extends ChangeNotifier {
     return future;
   }
 
-  /// Fast check against MediaStore to see if any new audio file exists that is
-  /// not yet in the local database. Runs [scan] only when new songs are found.
+  /// Fast check against MediaStore to see if any new audio file exists
+  /// that the last scan never saw. Runs the full [scan] only when a
+  /// genuinely new file appeared — opening the app must not rescan
+  /// the library every time. Manual Rescan always scans.
   Future<bool> scanIfNewSongs() async {
     if (isScanning) return false;
     final hasPerm = await checkPermissions()
@@ -446,16 +484,35 @@ class AudioScannerService extends ChangeNotifier {
           )
           .timeout(const Duration(seconds: 15));
 
+      final currentPaths = songs
+          .map((s) => s.data.replaceAll('\\', '/'))
+          .where((p) => p.isNotEmpty)
+          .toSet();
+      if (currentPaths.isEmpty) return false;
+
+      final prefs = await SharedPreferences.getInstance();
+      final seenList = prefs.getStringList(_prefKeySeenPaths);
       final existingMap = await AudioRepository.instance.getExistingTrackMap();
-      final knownPaths = existingMap.keys
+      final knownInDb = existingMap.keys
           .map((p) => p.replaceAll('\\', '/'))
           .toSet();
 
-      final hasNew = songs.any((s) =>
-          s.data.isNotEmpty &&
-          !knownPaths.contains(s.data.replaceAll('\\', '/')));
-
-      if (!hasNew) {
+      if (seenList == null) {
+        // First check with the fingerprint (fresh install or upgrade).
+        // Record what exists now; only scan when the library was
+        // never scanned and is still empty.
+        await prefs.setStringList(_prefKeySeenPaths, currentPaths.toList());
+        final alreadyScanned = prefs.getBool('has_scanned_library') ?? false;
+        if (alreadyScanned || knownInDb.isNotEmpty) {
+          debugPrint(
+              'AudioScannerService: scan fingerprint recorded; skipping scan.');
+          return false;
+        }
+      } else if (!hasUnseenPaths(seenList.toSet(), currentPaths, knownInDb)) {
+        // Nothing new (deletions just refresh the fingerprint).
+        if (seenList.length != currentPaths.length) {
+          await prefs.setStringList(_prefKeySeenPaths, currentPaths.toList());
+        }
         debugPrint('AudioScannerService: No new songs detected; skipping scan.');
         return false;
       }
@@ -842,6 +899,13 @@ class AudioScannerService extends ChangeNotifier {
 
       // Clear checkpoint on successful completion
       await prefs.remove(_prefKeyCheckpoint);
+      // Fingerprint everything this scan saw (including excluded /
+      // non-music files) so the next launch does not rescan.
+      if (activePathsOnDevice.isNotEmpty) {
+        await prefs.setStringList(
+            _prefKeySeenPaths, activePathsOnDevice.toList());
+      }
+      await prefs.setBool('has_scanned_library', true);
 
       // Single UI notification when scan completes to prevent query churn
       _repository.notifyListeners();

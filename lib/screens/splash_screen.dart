@@ -86,19 +86,49 @@ class _SplashScreenState extends State<SplashScreen>
           .checkPermissions()
           .timeout(const Duration(seconds: 5));
 
-      _checkCompleted = true;
       if (!hasPermission) {
-        // Never auto-show a permission card/dialog. Permission is
-        // asked only on an explicit Grant tap (Offline tab /
-        // Library / Settings). Go straight into the app.
+        // First-ever open: ask the Android audio permission right
+        // away (user's explicit spec). Exactly once — after a
+        // denial we never auto-ask again; the Offline tab's Grant
+        // Access button re-asks on tap.
+        final askedBefore = await AudioScannerService.instance
+            .hasRequestedPermissionBefore()
+            .timeout(const Duration(seconds: 5), onTimeout: () => true);
+        if (!askedBefore) {
+          // The system prompt can stay up longer than the watchdog;
+          // navigating under it put the dialog over Home and crashed
+          // before. Wait for the user's answer on the splash.
+          _watchdog?.cancel();
+          final granted =
+              await AudioScannerService.instance.requestPermissions();
+          await AudioScannerService.instance.markPermissionRequested();
+          _checkCompleted = true;
+          if (granted) {
+            // Background scan only: navigate immediately, the scan
+            // runs silently behind Home (small banner, no hang).
+            unawaited(Future<void>.delayed(
+                const Duration(milliseconds: 600),
+                () => AudioScannerService.instance
+                        .scanIfNewSongs()
+                        .catchError((Object e) {
+                      debugPrint('SplashScreen first-grant scan error: $e');
+                      return false;
+                    })));
+          }
+          if (!mounted) return;
+          _navigateToNextScreen();
+          return;
+        }
+        _checkCompleted = true;
         await Future.delayed(const Duration(milliseconds: 2200));
         if (!mounted) return;
         _navigateToNextScreen();
       } else {
+        _checkCompleted = true;
         // Permission already granted: only scan if new songs exist on device
         // (avoids full library scan on every hot restart / app launch).
         unawaited(Future<void>.delayed(
-            const Duration(seconds: 2),
+            const Duration(seconds: 4),
             () => AudioScannerService.instance
                     .scanIfNewSongs()
                     .catchError((Object e) {

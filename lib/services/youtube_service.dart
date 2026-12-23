@@ -694,6 +694,7 @@ class YoutubeService {
       _lastSearchInnertubeToken = outcome.innertubeToken;
       _lastSearchList = outcome.htmlList;
       _lastSearchQuery = query;
+      _lastSearchPage = 1;
       return outcome.results;
     } catch (e) {
       debugPrint('YoutubeService search error (${e.runtimeType}): $e');
@@ -701,34 +702,57 @@ class YoutubeService {
     }
   }
 
+  int _lastSearchPage = 1;
+
+  /// Next page of the manual search. Continuation token first; when
+  /// YouTube gives no token (or an empty page), fall back to walking
+  /// result pages of the same query so scroll never dead-ends after
+  /// the first ~20 results. One request at a time via the search
+  /// slot — pagination must not burst against the bot limit.
   Future<List<OnlineSearchResult>> loadMoreSearchVideos() async {
     try {
       if (_lastSearchUsedInnertube) {
         final token = _lastSearchInnertubeToken;
-        if (token == null || token.isEmpty) return [];
-        final page = await _withSearchSlot(
-            (ct) => _innertube
-                .nextPage(token, cancelToken: ct)
-                .timeout(_attemptTimeout),
+        if (token != null && token.isNotEmpty) {
+          final page = await _withSearchSlot(
+              (ct) => _innertube
+                  .nextPage(token, cancelToken: ct)
+                  .timeout(_attemptTimeout),
+              priority: true);
+          _lastSearchInnertubeToken = page.continuationToken;
+          final mapped = _mapVideos(
+            page.videos,
+            query: _lastSearchQuery,
+            isManualSearch: true,
+          );
+          if (mapped.isNotEmpty) {
+            _lastSearchPage++;
+            return mapped;
+          }
+        }
+      } else if (_lastSearchList != null) {
+        final nextPage = await _withSearchSlot(
+            (_) => _lastSearchList!.nextPage().timeout(_attemptTimeout),
             priority: true);
-        _lastSearchInnertubeToken = page.continuationToken;
-        return _mapVideos(
-          page.videos,
-          query: _lastSearchQuery,
-          isManualSearch: true,
-        );
+        if (nextPage != null) {
+          _lastSearchList = nextPage;
+          final mapped = _mapVideos(
+            _lastSearchList!,
+            query: _lastSearchQuery,
+            isManualSearch: true,
+          );
+          if (mapped.isNotEmpty) {
+            _lastSearchPage++;
+            return mapped;
+          }
+        }
       }
-      if (_lastSearchList == null) return [];
-      final nextPage = await _withSearchSlot(
-          (_) => _lastSearchList!.nextPage().timeout(_attemptTimeout),
-          priority: true);
-      if (nextPage == null) return [];
-      _lastSearchList = nextPage;
-      return _mapVideos(
-        _lastSearchList!,
-        query: _lastSearchQuery,
-        isManualSearch: true,
-      );
+      // Fallback: page-walk the same query (manual filter rules).
+      final query = _lastSearchQuery;
+      if (query == null || query.isEmpty) return [];
+      _lastSearchPage++;
+      return await searchVideosPage(query,
+          page: _lastSearchPage, isManualSearch: true);
     } catch (e) {
       debugPrint(
           'YoutubeService loadMoreSearchVideos error (${e.runtimeType}): $e');
@@ -740,11 +764,18 @@ class YoutubeService {
     String query, {
     int page = 1,
     String? targetGenre,
+    bool isManualSearch = false,
   }) {
-    if (page <= 1) return searchVideos(query, targetGenre: targetGenre);
+    if (page <= 1) {
+      return searchVideos(query,
+          targetGenre: targetGenre, isManualSearch: isManualSearch);
+    }
     return _cachedSearch(
-      _cacheKey(query, targetGenre, page),
-      () => _fetchPage(query, page: page, targetGenre: targetGenre),
+      '${isManualSearch ? 'manual|' : ''}${_cacheKey(query, targetGenre, page)}',
+      () => _fetchPage(query,
+          page: page,
+          targetGenre: targetGenre,
+          isManualSearch: isManualSearch),
     );
   }
 
@@ -752,6 +783,7 @@ class YoutubeService {
     String query, {
     required int page,
     String? targetGenre,
+    bool isManualSearch = false,
   }) async {
     final tokenKey = _cacheKey(query, targetGenre, 0);
     final knownToken = _pageTokens[tokenKey]?[page];
@@ -764,8 +796,10 @@ class YoutubeService {
           (_pageTokens[tokenKey] ??= {})[page + 1] =
               result.continuationToken!;
         }
-        final mapped =
-            _mapVideos(result.videos, query: query, targetGenre: targetGenre);
+        final mapped = _mapVideos(result.videos,
+            query: query,
+            targetGenre: targetGenre,
+            isManualSearch: isManualSearch);
         if (mapped.isNotEmpty) return mapped;
       } catch (e) {
         if (_isCancelledError(e)) return [];
@@ -776,7 +810,8 @@ class YoutubeService {
     }
 
     try {
-      final outcome = await _fetchFirstPage(query, targetGenre: targetGenre);
+      final outcome = await _fetchFirstPage(query,
+          targetGenre: targetGenre, isManualSearch: isManualSearch);
       if (outcome.results.isEmpty) return [];
       var token = outcome.innertubeToken;
       if (token != null) (_pageTokens[tokenKey] ??= {})[2] = token;
@@ -789,7 +824,10 @@ class YoutubeService {
               (_) => list!.nextPage().timeout(_attemptTimeout));
           if (next == null) break;
           list = next;
-          mapped = _mapVideos(list, query: query, targetGenre: targetGenre);
+          mapped = _mapVideos(list,
+              query: query,
+              targetGenre: targetGenre,
+              isManualSearch: isManualSearch);
           step++;
         }
         return mapped;
@@ -804,8 +842,10 @@ class YoutubeService {
           if (token != null) {
             (_pageTokens[tokenKey] ??= {})[step + 2] = token;
           }
-          mapped =
-              _mapVideos(current.videos, query: query, targetGenre: targetGenre);
+          mapped = _mapVideos(current.videos,
+              query: query,
+              targetGenre: targetGenre,
+              isManualSearch: isManualSearch);
           step++;
         }
         return mapped;
@@ -906,6 +946,7 @@ class YoutubeService {
         _browseUsedInnertube = outcome.usedInnertube;
         _browseInnertubeToken = outcome.innertubeToken;
         _browseSearchList = outcome.htmlList;
+        _browsePageNum = 1;
         return outcome.results;
       },
     );
@@ -916,28 +957,46 @@ class YoutubeService {
     return results;
   }
 
+  int _browsePageNum = 1;
+
   Future<List<OnlineSearchResult>> loadMoreBrowse() async {
     try {
       if (_browseUsedInnertube) {
         final token = _browseInnertubeToken;
-        if (token == null || token.isEmpty) return [];
-        final page = await _withSearchSlot(
-            (ct) => _innertube
-                .nextPage(token, cancelToken: ct)
-                .timeout(_attemptTimeout),
+        if (token != null && token.isNotEmpty) {
+          final page = await _withSearchSlot(
+              (ct) => _innertube
+                  .nextPage(token, cancelToken: ct)
+                  .timeout(_attemptTimeout),
+              priority: true);
+          _browseInnertubeToken = page.continuationToken;
+          final mapped = _mapVideos(page.videos,
+              query: _lastBrowseQuery, targetGenre: _lastBrowseGenre);
+          if (mapped.isNotEmpty) {
+            _browsePageNum++;
+            return mapped;
+          }
+        }
+      } else if (_browseSearchList != null) {
+        final nextPage = await _withSearchSlot(
+            (_) => _browseSearchList!.nextPage().timeout(_attemptTimeout),
             priority: true);
-        _browseInnertubeToken = page.continuationToken;
-        return _mapVideos(page.videos,
-            query: _lastBrowseQuery, targetGenre: _lastBrowseGenre);
+        if (nextPage != null) {
+          _browseSearchList = nextPage;
+          final mapped = _mapVideos(_browseSearchList!,
+              query: _lastBrowseQuery, targetGenre: _lastBrowseGenre);
+          if (mapped.isNotEmpty) {
+            _browsePageNum++;
+            return mapped;
+          }
+        }
       }
-      if (_browseSearchList == null) return [];
-      final nextPage = await _withSearchSlot(
-          (_) => _browseSearchList!.nextPage().timeout(_attemptTimeout),
-          priority: true);
-      if (nextPage == null) return [];
-      _browseSearchList = nextPage;
-      return _mapVideos(_browseSearchList!,
-          query: _lastBrowseQuery, targetGenre: _lastBrowseGenre);
+      // No continuation left: page-walk the same browse query.
+      final query = _lastBrowseQuery;
+      if (query == null || query.isEmpty) return [];
+      _browsePageNum++;
+      return await searchVideosPage(query,
+          page: _browsePageNum, targetGenre: _lastBrowseGenre);
     } catch (e) {
       debugPrint('YoutubeService loadMoreBrowse error (${e.runtimeType}): $e');
       return [];
