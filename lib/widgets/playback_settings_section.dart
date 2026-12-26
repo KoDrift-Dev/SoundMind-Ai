@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../screens/history_stats_screen.dart';
 import '../services/audio_player_service.dart';
+import '../core/constants/app_typography.dart';
 import '../core/widgets/section_header.dart';
 import '../services/playlist_m3u_service.dart';
 import '../services/taste_profile_service.dart';
@@ -121,20 +122,41 @@ class PlaybackSettingsSection extends StatelessWidget {
             ),
             Container(
               decoration: BoxDecoration(
-                gradient: LinearGradient(colors: [
-                  accentColor.withValues(alpha: isDark ? 0.14 : 0.08),
-                  accentColor.withValues(alpha: 0.03),
-                ], begin: Alignment.topLeft, end: Alignment.bottomRight),
-                borderRadius: BorderRadius.circular(24),
-                border: Border.all(color: accentColor.withValues(alpha: 0.18)),
-              ),
-              child: Column(
-                children: [
-                  for (var i = 0; i < rows.length; i++) ...[
-                    if (i > 0) _divider(muted),
-                    rows[i],
-                  ],
+                gradient: LinearGradient(
+                  colors: isDark
+                      ? [
+                          const Color(0xFF161D31).withValues(alpha: 0.82),
+                          const Color(0xFF111827).withValues(alpha: 0.68),
+                        ]
+                      : [Colors.white, const Color(0xFFF8FAFC)],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.08)
+                        : const Color(0xFFCBD5E1)),
+                boxShadow: [
+                  BoxShadow(
+                    color: isDark
+                        ? Colors.black.withValues(alpha: 0.25)
+                        : const Color(0xFF0F172A).withValues(alpha: 0.05),
+                    blurRadius: 10,
+                    offset: const Offset(0, 3),
+                  ),
                 ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(20),
+                child: Column(
+                  children: [
+                    for (var i = 0; i < rows.length; i++) ...[
+                      if (i > 0) _divider(muted),
+                      rows[i],
+                    ],
+                  ],
+                ),
               ),
             ),
           ],
@@ -144,21 +166,13 @@ class PlaybackSettingsSection extends StatelessWidget {
   }
 
   Widget _iconTile(IconData icon) => Container(
-        width: 30,
-        height: 30,
+        width: 32,
+        height: 32,
         decoration: BoxDecoration(
-          gradient: LinearGradient(
-            colors: [
-              accentColor.withValues(alpha: isDark ? 0.28 : 0.18),
-              accentColor.withValues(alpha: isDark ? 0.12 : 0.08),
-            ],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
+          color: accentColor.withValues(alpha: isDark ? 0.16 : 0.12),
           borderRadius: BorderRadius.circular(9),
-          border: Border.all(color: accentColor.withValues(alpha: 0.22)),
         ),
-        child: Icon(icon, color: accentColor, size: 16),
+        child: Icon(icon, color: accentColor, size: 17),
       );
 
   Future<void> _confirmResetTaste(BuildContext context) async {
@@ -208,10 +222,12 @@ class PlaybackSettingsSection extends StatelessWidget {
 
   Widget _divider(Color muted) => Divider(
         height: 1,
-        indent: 56,
+        indent: 59,
         color: muted.withValues(alpha: 0.15),
       );
 
+  // Same metrics as the older settings rows, at the average size of the
+  // two designs: 15/12 padding, 32px tile, 14.5 title, 13 value.
   Widget _row(
     BuildContext context, {
     required IconData icon,
@@ -221,17 +237,47 @@ class PlaybackSettingsSection extends StatelessWidget {
     required Color muted,
     required VoidCallback onTap,
   }) {
-    return ListTile(
-      leading: _iconTile(icon),
-      title: Text(label, style: TextStyle(color: textColor)),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(value, style: TextStyle(color: muted, fontSize: 13)),
-          Icon(Icons.chevron_right_rounded, color: muted),
-        ],
-      ),
+    return InkWell(
       onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+        child: Row(
+          children: [
+            _iconTile(icon),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: AppTypography.uiFont,
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w600,
+                  color: textColor,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 150),
+              child: Text(
+                value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: AppTypography.uiFont,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  color: muted,
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            Icon(Icons.chevron_right_rounded, size: 19, color: muted),
+          ],
+        ),
+      ),
     );
   }
 
@@ -244,13 +290,56 @@ class PlaybackSettingsSection extends StatelessWidget {
     required Color muted,
     required ValueChanged<bool> onChanged,
   }) {
-    return SwitchListTile(
-      secondary: _iconTile(icon),
-      title: Text(label, style: TextStyle(color: textColor)),
-      subtitle: Text(subtitle, style: TextStyle(color: muted, fontSize: 12)),
-      value: value,
-      activeThumbColor: accentColor,
-      onChanged: onChanged,
+    return InkWell(
+      onTap: () => onChanged(!value),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+        child: Row(
+          children: [
+            _iconTile(icon),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: AppTypography.uiFont,
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
+                      color: textColor,
+                    ),
+                  ),
+                  const SizedBox(height: 1),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: AppTypography.uiFont,
+                      fontSize: 11.5,
+                      color: muted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Transform.scale(
+              scale: 0.85,
+              child: Switch(
+                value: value,
+                activeThumbColor: accentColor,
+                onChanged: onChanged,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 

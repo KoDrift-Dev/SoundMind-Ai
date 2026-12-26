@@ -1814,10 +1814,17 @@ class _SettingsGroupCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       decoration: BoxDecoration(
-        color: isDark
-            ? const Color(0xFF111827).withValues(alpha: 0.75)
-            : Colors.white,
-        borderRadius: BorderRadius.circular(16),
+        gradient: LinearGradient(
+          colors: isDark
+              ? [
+                  const Color(0xFF161D31).withValues(alpha: 0.82),
+                  const Color(0xFF111827).withValues(alpha: 0.68),
+                ]
+              : [Colors.white, const Color(0xFFF8FAFC)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(20),
         border: Border.all(
           color: isDark
               ? Colors.white.withValues(alpha: 0.08)
@@ -1835,7 +1842,7 @@ class _SettingsGroupCard extends StatelessWidget {
         ],
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(20),
         child: Column(
           children: children,
         ),
@@ -1876,23 +1883,23 @@ class _SettingsRow extends StatelessWidget {
         InkWell(
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
             child: Row(
               children: [
                 if (leadingWidget != null)
                   leadingWidget!
                 else
                   Container(
-                    width: 30,
-                    height: 30,
+                    width: 32,
+                    height: 32,
                     decoration: BoxDecoration(
                       color: accentColor.withValues(alpha: isDark ? 0.16 : 0.12),
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(9),
                     ),
                     child: Icon(
                       icon,
                       color: accentColor,
-                      size: 16,
+                      size: 17,
                     ),
                   ),
                 const SizedBox(width: 12),
@@ -1902,7 +1909,7 @@ class _SettingsRow extends StatelessWidget {
                     label,
                     style: TextStyle(
                       fontFamily: AppTypography.uiFont,
-                      fontSize: 13.5,
+                      fontSize: 14.5,
                       fontWeight: FontWeight.w600,
                       color: primaryTextColor,
                     ),
@@ -1919,7 +1926,7 @@ class _SettingsRow extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontFamily: AppTypography.uiFont,
-                        fontSize: 12.5,
+                        fontSize: 13,
                         color: valueTextColor,
                         fontWeight: FontWeight.w500,
                       ),
@@ -1929,7 +1936,7 @@ class _SettingsRow extends StatelessWidget {
                 const SizedBox(width: 4),
                 Icon(
                   Icons.chevron_right_rounded,
-                  size: 18,
+                  size: 19,
                   color: chevronColor,
                 ),
               ],
@@ -1940,7 +1947,7 @@ class _SettingsRow extends StatelessWidget {
           Divider(
             height: 1,
             thickness: 1,
-            indent: 56,
+            indent: 59,
             color: isDark
                 ? Colors.white.withValues(alpha: 0.06)
                 : const Color(0xFFF1F5F9),
@@ -2190,20 +2197,20 @@ class _CompactMusicPreferencesRowState extends State<_CompactMusicPreferencesRow
         InkWell(
           onTap: () => setState(() => _isExpanded = !_isExpanded),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
             child: Row(
               children: [
                 Container(
-                  width: 30,
-                  height: 30,
+                  width: 32,
+                  height: 32,
                   decoration: BoxDecoration(
                     color: widget.accentColor.withValues(alpha: isDark ? 0.16 : 0.12),
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.circular(9),
                   ),
                   child: Icon(
                     Icons.queue_music_rounded,
                     color: widget.accentColor,
-                    size: 16,
+                    size: 17,
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -2212,7 +2219,7 @@ class _CompactMusicPreferencesRowState extends State<_CompactMusicPreferencesRow
                     'Preferred Music Genres',
                     style: TextStyle(
                       fontFamily: AppTypography.uiFont,
-                      fontSize: 13.5,
+                      fontSize: 14.5,
                       fontWeight: FontWeight.w600,
                       color: primaryTextColor,
                     ),
@@ -2223,7 +2230,7 @@ class _CompactMusicPreferencesRowState extends State<_CompactMusicPreferencesRow
                   _selectedGenres.isEmpty ? 'All genres' : "${_selectedGenres.length} selected",
                   style: TextStyle(
                     fontFamily: AppTypography.uiFont,
-                    fontSize: 12.5,
+                    fontSize: 13,
                     color: valueTextColor,
                     fontWeight: FontWeight.w500,
                   ),
@@ -2281,7 +2288,7 @@ class _CompactMusicPreferencesRowState extends State<_CompactMusicPreferencesRow
         Divider(
           height: 1,
           thickness: 1,
-          indent: 56,
+          indent: 59,
           color: isDark ? Colors.white.withValues(alpha: 0.06) : const Color(0xFFF1F5F9),
         ),
       ],
