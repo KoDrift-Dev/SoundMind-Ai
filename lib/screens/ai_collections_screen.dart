@@ -615,7 +615,10 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
           isDark: isDark,
           onPlaySelected: (track) => widget.onPlaySelected([track], 0),
         ),
-        _buildSongsTab(accentColor, _libraryTracks, isDark),
+        // All Songs = offline library only (local + downloaded files),
+        // with Shuffle All. Other tabs keep their own sources.
+        _buildSongsTab(accentColor, _libraryTracks, isDark,
+            offlineOnly: true, showShuffleAll: true),
         _buildPlaylistsTab(playlistsAccent, isDark),
         _buildRecentlyAddedTab(accentColor, isDark),
         _buildFavoritesTab(favoritesAccent, isDark),
@@ -632,9 +635,13 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
   // TAB BUILDERS
   // ---------------------------------------------------------------------------
 
-  Widget _buildSongsTab(Color accentColor, List<Track> sourceTracks, bool isDark) {
+  Widget _buildSongsTab(Color accentColor, List<Track> sourceTracks, bool isDark,
+      {bool offlineOnly = false, bool showShuffleAll = false}) {
     List<Track> displayList = sourceTracks.where((t) {
       if (isJunkTrack(t)) return false;
+      // All Songs: sirf offline library music — online favorites/streams
+      // that landed in the DB must not show here.
+      if (offlineOnly && !t.isOfflineTrack) return false;
       if (_searchQuery.isNotEmpty && !t.title.toLowerCase().contains(_searchQuery.toLowerCase()) && !t.artist.toLowerCase().contains(_searchQuery.toLowerCase())) {
         return false;
       }
@@ -649,6 +656,65 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
     return Column(
       children: [
         _buildToolbar(accentColor, isDark),
+        if (showShuffleAll && displayList.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [
+                          accentColor,
+                          accentColor.withValues(alpha: 0.75),
+                        ],
+                      ),
+                      borderRadius: BorderRadius.circular(AppRadius.full),
+                      boxShadow: [
+                        BoxShadow(
+                          color: accentColor.withValues(alpha: 0.35),
+                          blurRadius: 12,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(AppRadius.full),
+                        onTap: () {
+                          final shuffled = List<Track>.from(displayList)
+                            ..shuffle(math.Random());
+                          widget.onPlaySelected(shuffled, 0);
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(Icons.shuffle_rounded,
+                                  color: Colors.white, size: 20),
+                              const SizedBox(width: 8),
+                              Text(
+                                'Shuffle All (${displayList.length})',
+                                style: const TextStyle(
+                                  fontFamily: AppTypography.uiFont,
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 14,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         Expanded(
           child: displayList.isEmpty
               ? _buildEmptyState(Icons.music_off_rounded, 'No Songs Found', 'Adjust your filters or search query.')
@@ -875,8 +941,100 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
   }
 
   Widget _buildPlaylistsTab(Color accentColor, bool isDark) {
+    Widget smartPlaylistCard(SmartPlaylistType type) {
+      IconData icon;
+      switch (type) {
+        case SmartPlaylistType.recentlyPlayed:
+          icon = Icons.history_rounded;
+          break;
+        case SmartPlaylistType.mostPlayed:
+          icon = Icons.local_fire_department_rounded;
+          break;
+        case SmartPlaylistType.recentlyAdded:
+          icon = Icons.fiber_new_rounded;
+          break;
+        case SmartPlaylistType.favorites:
+          icon = Icons.favorite_rounded;
+          break;
+        case SmartPlaylistType.longTracks:
+          icon = Icons.hourglass_top_rounded;
+          break;
+        case SmartPlaylistType.shortTracks:
+          icon = Icons.bolt_rounded;
+          break;
+        case SmartPlaylistType.highConfidenceMusic:
+          icon = Icons.verified_rounded;
+          break;
+        case SmartPlaylistType.neverPlayed:
+          icon = Icons.explore_outlined;
+          break;
+      }
+
+      return SizedBox(
+        height: 82,
+        child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        onTap: () async {
+          final tracks = await AudioRepository.instance.getSmartPlaylistTracks(type);
+          _openInlineView(type.displayName, tracks);
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: isDark ? const Color(0xFF0D1527) : Colors.white,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            border: Border.all(color: accentColor.withValues(alpha: isDark ? 0.22 : 0.3)),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: accentColor.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Icon(icon, color: accentColor, size: 20),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      type.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: isDark ? Colors.white : Colors.black87,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      type.description,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 10, color: isDark ? Colors.white54 : Colors.black54),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+              ),
+      );
+    }
+
     return ListView(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      // Bottom clearance so the last item (Create Playlist button) can
+      // scroll clear of the floating bottom nav (extendBody) instead of
+      // staying hidden behind it.
+      padding: const EdgeInsets.fromLTRB(
+          16, 12, 16, AppSpacing.bottomNavClearance),
       children: [
         // Smart Playlists Section Header
         Row(
@@ -905,102 +1063,33 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
           ],
         ),
         const SizedBox(height: 12),
-        // Grid of 8 Smart Playlists
-        GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 2,
-            mainAxisSpacing: 10,
-            crossAxisSpacing: 10,
-            childAspectRatio: 2.0,
-          ),
-          itemCount: SmartPlaylistType.values.length,
-          itemBuilder: (context, index) {
-            final type = SmartPlaylistType.values[index];
-            IconData icon;
-            switch (type) {
-              case SmartPlaylistType.recentlyPlayed:
-                icon = Icons.history_rounded;
-                break;
-              case SmartPlaylistType.mostPlayed:
-                icon = Icons.local_fire_department_rounded;
-                break;
-              case SmartPlaylistType.recentlyAdded:
-                icon = Icons.fiber_new_rounded;
-                break;
-              case SmartPlaylistType.favorites:
-                icon = Icons.favorite_rounded;
-                break;
-              case SmartPlaylistType.longTracks:
-                icon = Icons.hourglass_top_rounded;
-                break;
-              case SmartPlaylistType.shortTracks:
-                icon = Icons.bolt_rounded;
-                break;
-              case SmartPlaylistType.highConfidenceMusic:
-                icon = Icons.verified_rounded;
-                break;
-              case SmartPlaylistType.neverPlayed:
-                icon = Icons.explore_outlined;
-                break;
-            }
-
-            return InkWell(
-              borderRadius: BorderRadius.circular(AppRadius.md),
-              onTap: () async {
-                final tracks = await AudioRepository.instance.getSmartPlaylistTracks(type);
-                _openInlineView(type.displayName, tracks);
-              },
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFF0D1527) : Colors.white,
-                  borderRadius: BorderRadius.circular(AppRadius.md),
-                  border: Border.all(color: accentColor.withValues(alpha: isDark ? 0.22 : 0.3)),
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: accentColor.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Icon(icon, color: accentColor, size: 20),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            type.displayName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: isDark ? Colors.white : Colors.black87,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            type.description,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 10, color: isDark ? Colors.white54 : Colors.black54),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+        // Explicit 2-per-row Column, NOT a shrinkWrap GridView: inside
+        // the outer ListView the grid viewport reserved extra height
+        // below the last row, leaving a big empty gap before Advanced
+        // Intelligence (user screenshot 26 Dec, same as Curated Mixes).
+        Column(
+          children: [
+            for (var rowStart = 0;
+                rowStart < SmartPlaylistType.values.length;
+                rowStart += 2) ...[
+              if (rowStart > 0) const SizedBox(height: 10),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                      child: smartPlaylistCard(
+                          SmartPlaylistType.values[rowStart])),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: rowStart + 1 < SmartPlaylistType.values.length
+                        ? smartPlaylistCard(
+                            SmartPlaylistType.values[rowStart + 1])
+                        : const SizedBox.shrink(),
+                  ),
+                ],
               ),
-            );
-          },
+            ],
+          ],
         ),
         const SizedBox(height: 20),
 
@@ -1584,13 +1673,18 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
   void _showTrackOptions(Track track, Color accentColor, bool isDark) {
     showModalBottomSheet(
       context: context,
+      // Scrollable so the sheet can grow past the default max height and
+      // scroll instead of overflowing (was "BOTTOM OVERFLOWED BY 39 PIXELS"
+      // when the extra Reset tile showed for user-override tracks).
+      isScrollControlled: true,
       backgroundColor: isDark ? const Color(0xFF0D1527) : Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.lg)),
       ),
       builder: (ctx) {
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
+            child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 16.0, horizontal: 20.0),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1669,6 +1763,7 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
                     },
                   ),
               ],
+            ),
             ),
           ),
         );
