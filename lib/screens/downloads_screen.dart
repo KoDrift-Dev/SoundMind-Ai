@@ -304,7 +304,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                           ),
                         ),
                         const SizedBox(height: 8),
-                        Text('High (192k): $highQualityCount', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
+                        Text('High quality: $highQualityCount', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
                         const SizedBox(height: 3),
                         Text('Medium (128k): $mediumQualityCount', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
                         const SizedBox(height: 3),

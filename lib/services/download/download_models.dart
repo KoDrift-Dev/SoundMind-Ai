@@ -29,7 +29,7 @@ class DownloadQualityTier {
         return 'Medium (128 kbps)';
       case high:
       default:
-        return 'High (192 kbps)';
+        return 'High (Best available)';
     }
   }
 }

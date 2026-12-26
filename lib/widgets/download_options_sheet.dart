@@ -357,7 +357,7 @@ class _DownloadOptionsSheetState extends State<DownloadOptionsSheet> {
               const SizedBox(width: 8),
               _buildQualityChip(
                 DownloadQualityTier.high,
-                'High (192 kbps)',
+                'High (Best available)',
                 'Best quality',
                 isDark,
               ),

@@ -173,8 +173,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               RadioListTile<String>(
-                title: const Text('High (192 kbps)', style: TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: const Text('Highest fidelity, recommended for music lovers', style: TextStyle(fontSize: 12)),
+                title: const Text('High (Best available)', style: TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: const Text('Highest quality the source offers, recommended for music lovers', style: TextStyle(fontSize: 12)),
                 value: DownloadQualityTier.high,
                 groupValue: selected,
                 activeColor: accentColor,
@@ -269,7 +269,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               RadioListTile<String>(
                 title: const Text('WAV (Uncompressed PCM)', style: TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: const Text('Lossless raw audio waveforms, larger file footprint', style: TextStyle(fontSize: 12)),
+                subtitle: const Text('Uncompressed audio, larger file footprint', style: TextStyle(fontSize: 12)),
                 value: 'wav',
                 groupValue: selected,
                 activeColor: accentColor,
