@@ -15,10 +15,20 @@ import '../constants/app_colors.dart';
 /// controller inside a [RepaintBoundary], and it honours
 /// [MediaQueryData.disableAnimations].
 class AmbientBackground extends StatefulWidget {
-  const AmbientBackground({super.key, required this.isThemeOne, this.child});
+  const AmbientBackground({
+    super.key,
+    required this.isThemeOne,
+    this.child,
+    this.animate = true,
+  });
 
   final bool isThemeOne;
   final Widget? child;
+
+  /// False when another opaque background covers this one (Home's
+  /// tab-world layer): repainting full-screen gradients nobody can
+  /// see was stealing raster budget from home scroll (26 Dec).
+  final bool animate;
 
   @override
   State<AmbientBackground> createState() => _AmbientBackgroundState();
@@ -31,19 +41,26 @@ class _AmbientBackgroundState extends State<AmbientBackground>
     duration: const Duration(seconds: 16),
   );
 
-  bool _started = false;
+  void _syncAnimation() {
+    final reduceMotion =
+        MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    if (widget.animate && !reduceMotion) {
+      if (!_drift.isAnimating) _drift.repeat(reverse: true);
+    } else if (_drift.isAnimating) {
+      _drift.stop();
+    }
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final reduceMotion =
-        MediaQuery.maybeOf(context)?.disableAnimations ?? false;
-    if (!reduceMotion && !_started) {
-      _started = true;
-      _drift.repeat(reverse: true);
-    } else if (reduceMotion && _drift.isAnimating) {
-      _drift.stop();
-    }
+    _syncAnimation();
+  }
+
+  @override
+  void didUpdateWidget(covariant AmbientBackground old) {
+    super.didUpdateWidget(old);
+    if (old.animate != widget.animate) _syncAnimation();
   }
 
   @override
@@ -63,8 +80,12 @@ class _AmbientBackgroundState extends State<AmbientBackground>
           child: RepaintBoundary(
             child: AnimatedBuilder(
               animation: _drift,
+              // Quantized to ~10fps: slow drift, far fewer full-screen repaints.
               builder: (context, _) => CustomPaint(
-                painter: _MusicBgPainter(t: _drift.value, isDark: isDark),
+                painter: _MusicBgPainter(
+                  t: (_drift.value * 160).round() / 160,
+                  isDark: isDark,
+                ),
                 size: Size.infinite,
               ),
             ),

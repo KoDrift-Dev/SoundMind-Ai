@@ -250,7 +250,12 @@ class MainNavigationState extends State<MainNavigation>
           children: [
             // Ambient background — base layer
             Positioned.fill(
-              child: AmbientBackground(isThemeOne: isDark),
+              child: AmbientBackground(
+                isThemeOne: isDark,
+                // Home paints its own opaque tab-world background over
+                // this; animating underneath only burns scroll raster.
+                animate: _currentIndex != AppNavigation.homeTab,
+              ),
             ),
 
             // Screens

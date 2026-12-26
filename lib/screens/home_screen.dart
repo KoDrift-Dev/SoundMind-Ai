@@ -179,7 +179,8 @@ class _OnlineThumb extends StatefulWidget {
   final OnlineSearchResult track;
   final Color accentColor;
   final double iconSize;
-  const _OnlineThumb({required this.track, required this.accentColor, this.iconSize = 24});
+  final int cacheWidth;
+  const _OnlineThumb({required this.track, required this.accentColor, this.iconSize = 24, this.cacheWidth = 320});
   @override
   State<_OnlineThumb> createState() => _OnlineThumbState();
 }
@@ -235,7 +236,7 @@ class _OnlineThumbState extends State<_OnlineThumb> {
       candidates[_idx],
       fit: BoxFit.cover,
       gaplessPlayback: true,
-      cacheWidth: 360,
+      cacheWidth: widget.cacheWidth,
       loadingBuilder: (context, child, progress) =>
           progress == null ? child : placeholder(),
       errorBuilder: (_, __, ___) {
@@ -277,7 +278,7 @@ class _OnlineSkeletonBoxState extends State<_OnlineSkeletonBox>
         height: widget.height,
         decoration: BoxDecoration(
           color: (widget.isDark ? Colors.white : Colors.black)
-              .withValues(alpha: 0.04 + _c.value * 0.05),
+              .withValues(alpha: 0.04 + ((_c.value * 8).round() / 8) * 0.05),
           borderRadius: BorderRadius.circular(widget.radius),
         ),
       ),
@@ -287,7 +288,7 @@ class _OnlineSkeletonBoxState extends State<_OnlineSkeletonBox>
 
 // ─────────────────────────── Animated Home Icon ───────────────────────────
 
-class AnimatedHomeIcon extends StatefulWidget {
+class AnimatedHomeIcon extends StatelessWidget {
   final IconData icon;
   final Color? color;
   final double? size;
@@ -303,52 +304,19 @@ class AnimatedHomeIcon extends StatefulWidget {
     this.textDirection,
   });
 
-  @override
-  State<AnimatedHomeIcon> createState() => _AnimatedHomeIconState();
-}
-
-class _AnimatedHomeIconState extends State<AnimatedHomeIcon>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-  late final Animation<double> _scaleAnim;
-
-  @override
-  void initState() {
-    super.initState();
-    final variance = (widget.icon.codePoint % 7) * 120;
-    final dur = Duration(milliseconds: 1600 + variance);
-
-    _controller = AnimationController(
-      vsync: this,
-      duration: dur,
-    );
-
-    _scaleAnim = Tween<double>(begin: 0.88, end: 1.12).animate(
-      CurvedAnimation(parent: _controller, curve: Curves.easeInOutSine),
-    );
-
-    final initialProgress = ((widget.icon.codePoint % 10) / 10.0);
-    _controller.value = initialProgress;
-    _controller.repeat(reverse: true);
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
+  // Plain icon on purpose (26 Dec butter-scroll fix): this used to run
+  // its own repeat-forever scale AnimationController, and every card
+  // carries two of these — dozens of tickers repainting card shadows
+  // every frame while the user tried to scroll. At 12-16px the pulse
+  // was invisible; the jank was not.
   @override
   Widget build(BuildContext context) {
-    return ScaleTransition(
-      scale: _scaleAnim,
-      child: Icon(
-        widget.icon,
-        color: widget.color,
-        size: widget.size,
-        semanticLabel: widget.semanticLabel,
-        textDirection: widget.textDirection,
-      ),
+    return Icon(
+      icon,
+      color: color,
+      size: size,
+      semanticLabel: semanticLabel,
+      textDirection: textDirection,
     );
   }
 }
@@ -632,7 +600,13 @@ class _FavoritesScope extends InheritedWidget {
 class _HomeScreenState extends State<HomeScreen>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   bool _wasBackgrounded = false;
-  int _selectedTabIndex = 0; // 0 = For You, 1 = Offline, 2 = Online
+  int _selectedTabIndex = 0;
+
+  /// True while the feed is scrolling; pauses the animated tab-world
+  /// background so scroll frames get the whole raster budget.
+  /// ValueNotifier (not setState) so toggling never rebuilds the feed.
+  final ValueNotifier<bool> _feedScrolling = ValueNotifier<bool>(false);
+  // _selectedTabIndex: 0 = For You, 1 = Offline, 2 = Online
   String _selectedCategory = AppStrings.allCategory;
   List<String> _dynamicCategories = [AppStrings.allCategory];
   final Map<String, List<Track>> _groupedCollections = {};
@@ -969,6 +943,7 @@ class _HomeScreenState extends State<HomeScreen>
     _scanProgressSub?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     AudioRepository.instance.removeListener(_onRepositoryUpdated);
+    _feedScrolling.dispose();
     _youtubeService.dispose();
     super.dispose();
   }
@@ -2121,12 +2096,16 @@ class _HomeScreenState extends State<HomeScreen>
         children: [
           Positioned.fill(
             child: IgnorePointer(
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 700),
-                child: _TabWorldBackground(
-                  key: ValueKey(_selectedTabIndex),
-                  tabIndex: _selectedTabIndex,
-                  isDark: isDark,
+              child: ValueListenableBuilder<bool>(
+                valueListenable: _feedScrolling,
+                builder: (_, scrolling, __) => AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 700),
+                  child: _TabWorldBackground(
+                    key: ValueKey(_selectedTabIndex),
+                    tabIndex: _selectedTabIndex,
+                    isDark: isDark,
+                    animate: !scrolling,
+                  ),
                 ),
               ),
             ),
@@ -2170,10 +2149,19 @@ class _HomeScreenState extends State<HomeScreen>
                     onRefresh: _handlePullToRefresh,
                     child: NotificationListener<ScrollNotification>(
                       onNotification: (notification) {
+                        if (notification is ScrollStartNotification) {
+                          _feedScrolling.value = true;
+                        } else if (notification is ScrollEndNotification) {
+                          _feedScrolling.value = false;
+                        }
                         // Drive infinite scroll for both tabs from the
                         // outer scroller, early enough that the next page
                         // lands before the user hits the bottom.
-                        if (notification.metrics.extentAfter < 1400) {
+                        // depth 0 = the outer feed only; horizontal rails
+                        // bubble their notifications up here too and used
+                        // to trigger load-more from a sideways swipe.
+                        if (notification.depth == 0 &&
+                            notification.metrics.extentAfter < 1400) {
                           if (_selectedTabIndex == 0) {
                             _loadMoreForYou();
                           } else if (_selectedTabIndex == 2) {
@@ -2381,9 +2369,20 @@ class _HomeScreenState extends State<HomeScreen>
 
 // ── Distinct animated world per Home tab ──
 class _TabWorldBackground extends StatefulWidget {
-  const _TabWorldBackground({super.key, required this.tabIndex, required this.isDark});
+  const _TabWorldBackground({
+    super.key,
+    required this.tabIndex,
+    required this.isDark,
+    this.animate = true,
+  });
   final int tabIndex;
   final bool isDark;
+
+  /// False while the feed scrolls: the full-screen gradient/orb/wave
+  /// repaint is the single most expensive thing competing with scroll
+  /// raster on a low-end GPU, so it freezes during scroll and resumes
+  /// the moment the feed settles.
+  final bool animate;
   @override
   State<_TabWorldBackground> createState() => _TabWorldBackgroundState();
 }
@@ -2392,20 +2391,42 @@ class _TabWorldBackgroundState extends State<_TabWorldBackground>
     with SingleTickerProviderStateMixin {
   late final AnimationController _c =
       AnimationController(vsync: this, duration: const Duration(seconds: 14));
+  void _syncAnimation() {
+    final reduce = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    if (widget.animate && !reduce) {
+      if (!_c.isAnimating) _c.repeat(reverse: true);
+    } else if (_c.isAnimating) {
+      _c.stop();
+    }
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final reduce = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
-    if (!reduce && !_c.isAnimating) _c.repeat(reverse: true);
+    _syncAnimation();
   }
+
+  @override
+  void didUpdateWidget(covariant _TabWorldBackground old) {
+    super.didUpdateWidget(old);
+    if (old.animate != widget.animate) _syncAnimation();
+  }
+
   @override
   void dispose() { _c.dispose(); super.dispose(); }
   @override
   Widget build(BuildContext context) => RepaintBoundary(
         child: AnimatedBuilder(
           animation: _c,
+          // Quantize t to ~10 steps/sec: the drift is slow, so 10fps
+          // looks identical but repaints the full-screen gradients a
+          // sixth as often (shouldRepaint sees an unchanged t).
           builder: (_, __) => CustomPaint(
-            painter: _TabWorldPainter(t: _c.value, tab: widget.tabIndex, isDark: widget.isDark),
+            painter: _TabWorldPainter(
+              t: (_c.value * 140).round() / 140,
+              tab: widget.tabIndex,
+              isDark: widget.isDark,
+            ),
             size: Size.infinite,
           ),
         ),
@@ -3762,7 +3783,7 @@ class _OnlineView extends StatelessWidget {
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             physics: const BouncingScrollPhysics(),
-            cacheExtent: 800,
+            cacheExtent: 420,
             padding: const EdgeInsets.symmetric(horizontal: 20),
             itemCount: availableSinglesGenres.length,
             separatorBuilder: (_, __) => const SizedBox(width: 8),
@@ -4065,7 +4086,7 @@ class _OnlineTopTracksStrip extends StatelessWidget {
         child: ListView.separated(
           scrollDirection: Axis.horizontal,
             physics: const BouncingScrollPhysics(),
-            cacheExtent: 800,
+            cacheExtent: 420,
           padding: const EdgeInsets.symmetric(horizontal: 20),
           itemCount: 5,
           separatorBuilder: (_, __) => const SizedBox(width: 12),
@@ -4088,7 +4109,7 @@ class _OnlineTopTracksStrip extends StatelessWidget {
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
             physics: const BouncingScrollPhysics(),
-            cacheExtent: 800,
+            cacheExtent: 420,
         padding: const EdgeInsets.symmetric(horizontal: 20),
         itemCount: tracks.length,
         separatorBuilder: (_, __) => const SizedBox(width: 12),
@@ -6540,7 +6561,7 @@ class _PopularSongsStrip extends StatelessWidget {
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
             physics: const BouncingScrollPhysics(),
-            cacheExtent: 800,
+            cacheExtent: 420,
         padding: const EdgeInsets.symmetric(horizontal: 20),
         itemCount: items.length,
         separatorBuilder: (_, __) => const SizedBox(width: 14),
@@ -6596,7 +6617,8 @@ class _PopSongCardState extends State<_PopSongCard> {
         ? onlineAccent.withValues(alpha: widget.isDark ? 0.65 : 0.45)
         : widget.accentColor.withValues(alpha: widget.isDark ? 0.25 : 0.15);
 
-    return GestureDetector(
+    return RepaintBoundary(
+      child: GestureDetector(
       onTapDown: (_) => setState(() => _pressed = true),
       onTapUp: (_) {
         setState(() => _pressed = false);
@@ -6832,6 +6854,7 @@ class _PopSongCardState extends State<_PopSongCard> {
           ),
         ),
       ),
+      ),
     );
   }
 }
@@ -6860,7 +6883,7 @@ class _RecentlyPlayedRow extends StatelessWidget {
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
             physics: const BouncingScrollPhysics(),
-            cacheExtent: 800,
+            cacheExtent: 420,
         padding: const EdgeInsets.symmetric(horizontal: 20),
         itemCount: display.length,
         separatorBuilder: (_, __) => const SizedBox(width: 14),
@@ -7089,7 +7112,8 @@ class _MusicListSection extends StatelessWidget {
             final durationStr = isOnline ? (onlineTrack?.duration ?? '') : _formatDuration(localTrack?.duration ?? 0);
             final itemAccent = isOnline ? onlineAccent : accentColor;
 
-            return Material(
+            return RepaintBoundary(
+              child: Material(
               color: Colors.transparent,
               child: InkWell(
                 borderRadius: BorderRadius.circular(12),
@@ -7146,6 +7170,7 @@ class _MusicListSection extends StatelessWidget {
                                             track: onlineTrack,
                                             accentColor: onlineAccent,
                                             iconSize: 20,
+                                            cacheWidth: 160,
                                           )
                                         : Container(
                                             color: onlineAccent.withValues(alpha: 0.18),
@@ -7318,6 +7343,7 @@ class _MusicListSection extends StatelessWidget {
                     ],
                   ),
                 ),
+              ),
               ),
             );
           },
