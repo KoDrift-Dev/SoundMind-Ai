@@ -279,6 +279,28 @@ class TasteProfileService {
     );
   }
 
+  /// Wipe everything learned (artists/genres/keywords/searches).
+  /// Feed returns to the general cold-start mix and re-learns.
+  Future<void> resetProfile() async {
+    await ensureLoaded();
+    _artists.clear();
+    _genres.clear();
+    _keywords.clear();
+    _recentSearches.clear();
+    _eventCount = 0;
+    _lastDecayMs = DateTime.now().millisecondsSinceEpoch;
+    _saveTimer?.cancel();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_key);
+  }
+
+  /// Clear only remembered searches; taste weights stay.
+  Future<void> clearRecentSearches() async {
+    await ensureLoaded();
+    _recentSearches.clear();
+    _scheduleSave();
+  }
+
   Future<void> recordSearch(String query) async {
     final q = query.trim();
     if (q.length < 3) return;

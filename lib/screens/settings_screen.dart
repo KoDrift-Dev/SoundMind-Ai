@@ -1372,6 +1372,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               PlaybackSettingsSection(
                 accentColor: effectiveAccent,
                 isDark: isDark,
+                searchQuery: _searchQuery,
               ),
 
               // ── Downloads & Audio Quality ────────────────────────────
@@ -1685,6 +1686,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     'Profile', 'Profile Avatar', 'User Name',
                     'Appearance', 'Theme', 'Theme Mode', 'Dark Mode', 'Light Mode',
                     'Music Preferences & Audio', 'Music Preferences', 'Equalizer & Bass Boost', 'Car Mode', 'Replay Welcome Intro',
+                    'Player & Library', 'Streaming Quality', 'SponsorBlock', 'Skip Silence', 'History & Stats', 'Export Playlists (M3U)', 'Import Playlist (M3U)', 'Reset Taste Profile', 'Clear Search History',
                     'Downloads & Audio Quality', 'Default Quality', 'Default Format', 'Storage Location',
                     'Storage & Cache', 'Storage & Cache Manager', 'Category & Storage Insights', 'Duplicate Audio Cleaner', 'Manage Storage Folders',
                     'Library & Database', 'Rescan Local Audio', 'Reset Classification Overrides', 'Optimize Library Database', 'Export Library Backup', 'Import Library Backup', 'Clear Playback History',

@@ -6,20 +6,31 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../screens/history_stats_screen.dart';
 import '../services/audio_player_service.dart';
+import '../core/widgets/section_header.dart';
 import '../services/playlist_m3u_service.dart';
+import '../services/taste_profile_service.dart';
 import '../services/user_preferences_service.dart';
 
 class PlaybackSettingsSection extends StatelessWidget {
   final Color accentColor;
   final bool isDark;
+  final String searchQuery;
   const PlaybackSettingsSection({
     super.key,
     required this.accentColor,
     required this.isDark,
+    this.searchQuery = '',
   });
+
+  bool _matches(List<String> terms) {
+    final q = searchQuery.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    return terms.any((t) => t.toLowerCase().contains(q));
+  }
 
   static const _qualityLabels = {
     'auto': 'Auto (recommended)',
@@ -36,14 +47,77 @@ class PlaybackSettingsSection extends StatelessWidget {
       listenable: UserPreferencesService.instance,
       builder: (context, _) {
         final prefs = UserPreferencesService.instance;
+        final qualityMatch = _matches(['Player & Library', 'Streaming Quality', 'quality', 'data saver']);
+        final sponsorMatch = _matches(['Player & Library', 'SponsorBlock', 'sponsor', 'skip']);
+        final silenceMatch = _matches(['Player & Library', 'Skip Silence', 'silence', 'skip']);
+        final statsMatch = _matches(['Player & Library', 'History & Stats', 'history', 'stats']);
+        final exportMatch = _matches(['Player & Library', 'Export Playlists (M3U)', 'export', 'playlist', 'm3u']);
+        final importMatch = _matches(['Player & Library', 'Import Playlist (M3U)', 'import', 'playlist', 'm3u']);
+        final tasteMatch = _matches(['Player & Library', 'Reset Taste Profile', 'taste', 'personalization', 'feed', 'reset']);
+        final searchHistMatch = _matches(['Player & Library', 'Clear Search History', 'search history', 'recent searches', 'clear']);
+        if (!qualityMatch && !sponsorMatch && !silenceMatch && !statsMatch &&
+            !exportMatch && !importMatch && !tasteMatch && !searchHistMatch) {
+          return const SizedBox.shrink();
+        }
+        final rows = <Widget>[
+          if (qualityMatch)
+            _row(context, icon: Icons.high_quality_rounded, label: 'Streaming Quality',
+              value: _qualityLabels[prefs.streamingQuality] ?? 'Auto',
+              textColor: textColor, muted: muted, onTap: () => _qualityDialog(context)),
+          if (sponsorMatch)
+            _switchRow(icon: Icons.fast_forward_rounded, label: 'SponsorBlock',
+              subtitle: 'Skip sponsor & non-music parts', value: prefs.sponsorBlockEnabled,
+              textColor: textColor, muted: muted, onChanged: prefs.setSponsorBlockEnabled),
+          if (silenceMatch)
+            _switchRow(icon: Icons.volume_off_rounded, label: 'Skip Silence',
+              subtitle: 'Skip silent parts while playing', value: prefs.skipSilenceEnabled,
+              textColor: textColor, muted: muted,
+              onChanged: (v) async {
+                await prefs.setSkipSilenceEnabled(v);
+                await AudioPlayerService.instance.applySkipSilencePreference();
+              }),
+          if (statsMatch)
+            _row(context, icon: Icons.bar_chart_rounded, label: 'History & Stats', value: 'View',
+              textColor: textColor, muted: muted,
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => HistoryStatsScreen(accentColor: accentColor)))),
+          if (exportMatch)
+            _row(context, icon: Icons.playlist_add_check_rounded, label: 'Export Playlists (M3U)',
+              value: 'Share', textColor: textColor, muted: muted,
+              onTap: () => _exportPlaylists(context)),
+          if (importMatch)
+            _row(context, icon: Icons.playlist_add_rounded, label: 'Import Playlist (M3U)',
+              value: 'Paste', textColor: textColor, muted: muted,
+              onTap: () => _importDialog(context)),
+          if (tasteMatch)
+            _row(context, icon: Icons.psychology_rounded, label: 'Reset Taste Profile',
+              value: 'Reset', textColor: textColor, muted: muted,
+              onTap: () => _confirmResetTaste(context)),
+          if (searchHistMatch)
+            _row(context, icon: Icons.search_off_rounded, label: 'Clear Search History',
+              value: 'Clear', textColor: textColor, muted: muted,
+              onTap: () => _confirmClearSearchHistory(context)),
+        ];
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(4, 24, 4, 12),
-              child: Text('Player & Library',
-                  style: TextStyle(
-                      color: textColor, fontSize: 16, fontWeight: FontWeight.bold)),
+              padding: const EdgeInsets.fromLTRB(2, 22, 2, 10),
+              child: Row(
+                children: [
+                  PremiumSectionIcon(
+                      icon: Icons.play_circle_rounded,
+                      accentColor: accentColor,
+                      size: 30),
+                  const SizedBox(width: 10),
+                  Text('PLAYER & LIBRARY',
+                      style: TextStyle(
+                          color: muted,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.8)),
+                ],
+              ),
             ),
             Container(
               decoration: BoxDecoration(
@@ -56,70 +130,10 @@ class PlaybackSettingsSection extends StatelessWidget {
               ),
               child: Column(
                 children: [
-                  _row(
-                    context,
-                    icon: Icons.high_quality_rounded,
-                    label: 'Streaming Quality',
-                    value: _qualityLabels[prefs.streamingQuality] ?? 'Auto',
-                    textColor: textColor,
-                    muted: muted,
-                    onTap: () => _qualityDialog(context),
-                  ),
-                  _divider(muted),
-                  _switchRow(
-                    icon: Icons.fast_forward_rounded,
-                    label: 'SponsorBlock',
-                    subtitle: 'Skip sponsor & non-music parts',
-                    value: prefs.sponsorBlockEnabled,
-                    textColor: textColor,
-                    muted: muted,
-                    onChanged: prefs.setSponsorBlockEnabled,
-                  ),
-                  _divider(muted),
-                  _switchRow(
-                    icon: Icons.volume_off_rounded,
-                    label: 'Skip Silence',
-                    subtitle: 'Skip silent parts while playing',
-                    value: prefs.skipSilenceEnabled,
-                    textColor: textColor,
-                    muted: muted,
-                    onChanged: (v) async {
-                      await prefs.setSkipSilenceEnabled(v);
-                      await AudioPlayerService.instance.applySkipSilencePreference();
-                    },
-                  ),
-                  _divider(muted),
-                  _row(
-                    context,
-                    icon: Icons.bar_chart_rounded,
-                    label: 'History & Stats',
-                    value: 'View',
-                    textColor: textColor,
-                    muted: muted,
-                    onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                      builder: (_) => HistoryStatsScreen(accentColor: accentColor),
-                    )),
-                  ),
-                  _divider(muted),
-                  _row(
-                    context,
-                    icon: Icons.playlist_add_check_rounded,
-                    label: 'Export Playlists (M3U)',
-                    value: 'Share',
-                    textColor: textColor,
-                    muted: muted,
-                    onTap: () => _exportPlaylists(context),
-                  ),
-                  _divider(muted),
-                  _row(
-                    context,
-                    icon: Icons.playlist_add_rounded,
-                    label: 'Import Playlist (M3U)',
-                    value: 'Paste',
-                    textColor: textColor,
-                    muted: muted,
-                    onTap: () => _importDialog(context),
-                  ),
+                  for (var i = 0; i < rows.length; i++) ...[
+                    if (i > 0) _divider(muted),
+                    rows[i],
+                  ],
                 ],
               ),
             ),
@@ -127,6 +141,69 @@ class PlaybackSettingsSection extends StatelessWidget {
         );
       },
     );
+  }
+
+  Widget _iconTile(IconData icon) => Container(
+        width: 30,
+        height: 30,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: [
+              accentColor.withValues(alpha: isDark ? 0.28 : 0.18),
+              accentColor.withValues(alpha: isDark ? 0.12 : 0.08),
+            ],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(color: accentColor.withValues(alpha: 0.22)),
+        ),
+        child: Icon(icon, color: accentColor, size: 16),
+      );
+
+  Future<void> _confirmResetTaste(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Reset Taste Profile?'),
+        content: const Text(
+            'Your feed will go back to the general mix and SoundMind will learn your taste again from scratch. Playlists, favorites and downloads stay safe.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Reset')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await TasteProfileService.instance.resetProfile();
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Taste profile reset - feed is general again.')));
+    }
+  }
+
+  Future<void> _confirmClearSearchHistory(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Clear Search History?'),
+        content: const Text(
+            'Recent searches (online + local) will be removed. Your taste profile stays.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Clear')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('local_search_history');
+    await prefs.remove('online_search_history');
+    await TasteProfileService.instance.clearRecentSearches();
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Search history cleared.')));
+    }
   }
 
   Widget _divider(Color muted) => Divider(
@@ -145,7 +222,7 @@ class PlaybackSettingsSection extends StatelessWidget {
     required VoidCallback onTap,
   }) {
     return ListTile(
-      leading: Icon(icon, color: accentColor),
+      leading: _iconTile(icon),
       title: Text(label, style: TextStyle(color: textColor)),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
@@ -168,7 +245,7 @@ class PlaybackSettingsSection extends StatelessWidget {
     required ValueChanged<bool> onChanged,
   }) {
     return SwitchListTile(
-      secondary: Icon(icon, color: accentColor),
+      secondary: _iconTile(icon),
       title: Text(label, style: TextStyle(color: textColor)),
       subtitle: Text(subtitle, style: TextStyle(color: muted, fontSize: 12)),
       value: value,
