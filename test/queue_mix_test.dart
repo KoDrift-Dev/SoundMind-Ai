@@ -123,6 +123,22 @@ void main() {
     });
   });
 
+  group('isPlayedSong history exclusion', () {
+    test('played song blocked from another channel, new song allowed', () {
+      final played = [
+        (title: 'KADI TAKRE - NUSRAT FATEH ALI KHAN', artist: 'ARSH BEATZ'),
+        (title: 'Afreen Afreen | Official Video', artist: 'Coke Studio'),
+      ];
+      expect(isPlayedSong('Kadi Takre Te Haal Suna', 'Mateen Bhat', played),
+          isTrue);
+      expect(isPlayedSong('Afreen Afreen NEW', 'Some Channel', played),
+          isTrue);
+      expect(isPlayedSong('Injh Vichre - Nusrat Fateh Ali Khan', 'Prod Synth', played),
+          isFalse);
+      expect(isPlayedSong('Tum Hi Ho', 'Arijit Singh', played), isFalse);
+    });
+  });
+
   group('spreadByArtist', () {
     test('no two consecutive songs by the same artist when avoidable', () {
       final items = [

@@ -269,3 +269,13 @@ List<T> spreadByArtist<T>(
   }
   return result;
 }
+
+/// True when [title] is a song already in the played history —
+/// same core title from any channel counts (e.g. played
+/// "KADI TAKRE - NUSRAT ..." blocks "Kadi Takre Te Haal Suna"
+/// from another channel). Used to keep auto-queues fresh.
+bool isPlayedSong(String title, String? artist,
+    List<({String title, String? artist})> played) {
+  return played.any((p) =>
+      isSameSongTitle(title, p.title, artistA: artist, artistB: p.artist));
+}

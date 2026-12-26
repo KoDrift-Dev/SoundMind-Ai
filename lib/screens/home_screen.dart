@@ -1702,7 +1702,12 @@ class _HomeScreenState extends State<HomeScreen>
 
         // Queue continuation in the background
         Future.microtask(() async {
-          for (final item in remaining.take(3)) {
+          // Already-played songs (any channel) never re-enter the queue.
+          final fresh = remaining
+              .where((item) => !AudioPlayerService.instance
+                  .wasPlayedOnline(item.id, item.title, item.artist))
+              .take(3);
+          for (final item in fresh) {
             try {
               final streamUrl = await _youtubeService
                   .getAudioStreamUrl(item.id, background: true);
@@ -1755,7 +1760,11 @@ class _HomeScreenState extends State<HomeScreen>
 
     // Queue continuation
     Future.microtask(() async {
-      for (final item in remaining.take(3)) {
+      final fresh = remaining
+          .where((item) => !AudioPlayerService.instance
+              .wasPlayedOnline(item.id, item.title, item.artist))
+          .take(3);
+      for (final item in fresh) {
         try {
           final streamUrl = await _youtubeService
               .getAudioStreamUrl(item.id, background: true);
@@ -5819,8 +5828,14 @@ void _playSectionItems(
         if (!item.isOnline && item.localTrack != null) {
           await AudioPlayerService.instance.addToQueue(item.localTrack!);
         } else if (item.onlineTrack != null && onlineQueued < 3) {
-          onlineQueued++;
           final online = item.onlineTrack!;
+          // Played already (any channel) or same song as queued:
+          // skip without burning a resolve or a queue slot.
+          if (AudioPlayerService.instance
+              .wasPlayedOnline(online.id, online.title, online.artist)) {
+            continue;
+          }
+          onlineQueued++;
           final streamUrl = await youtubeService.getAudioStreamUrl(
             online.id,
             background: true,
@@ -5837,6 +5852,7 @@ void _playSectionItems(
                 isMusic: true,
                 isResolving: false,
               ),
+              dedupeSameSong: true,
             );
           }
         }

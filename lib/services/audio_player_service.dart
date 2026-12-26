@@ -92,6 +92,87 @@ class AudioPlayerService extends ChangeNotifier {
   final List<Track> _playbackHistory = [];
   List<Track> get playbackHistory => List.unmodifiable(_playbackHistory);
 
+  // ── Played-song exclusion for auto-queues ──────────────────────
+  // A song that already played must not come back into an auto-built
+  // queue (auto-next, mixes, shuffle, Play All, widget) — not even
+  // as a different channel's upload of the same core title. History
+  // is persisted (own key; the home screen's online_play_history is
+  // read too) so it survives app restarts. Explicit user actions
+  // (tap a song, Add to queue) are never blocked.
+  static const _playedHistoryKey = 'sm_queue_played_history';
+  final Set<String> _playedOnlineIds = {};
+  final List<({String title, String? artist})> _playedSongs = [];
+  bool _playedHistoryLoaded = false;
+
+  Future<void> _ensurePlayedHistoryLoaded() async {
+    if (_playedHistoryLoaded) return;
+    _playedHistoryLoaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final idsRaw = prefs.getString('${_playedHistoryKey}_ids');
+      if (idsRaw != null && idsRaw.isNotEmpty) {
+        final ids = jsonDecode(idsRaw);
+        if (ids is List) {
+          _playedOnlineIds.addAll(ids.whereType<String>());
+        }
+      }
+      for (final key in [_playedHistoryKey, 'online_play_history']) {
+        final raw = prefs.getString(key);
+        if (raw == null || raw.isEmpty) continue;
+        final decoded = jsonDecode(raw);
+        if (decoded is! List) continue;
+        for (final e in decoded.take(100)) {
+          if (e is! Map) continue;
+          final id = e['id'] as String?;
+          final title = e['title'] as String?;
+          if (id != null && id.isNotEmpty) _playedOnlineIds.add(id);
+          if (title != null && title.isNotEmpty) {
+            _playedSongs.add((title: title, artist: e['artist'] as String?));
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  void _recordPlayedOnline(Track track) {
+    final id = track.onlineId;
+    if (id == null || id.isEmpty) return;
+    _playedOnlineIds.add(id);
+    _playedSongs.removeWhere(
+        (p) => isSameSongTitle(track.title, p.title, artistA: track.artist, artistB: p.artist));
+    _playedSongs.insert(0, (title: track.title, artist: track.artist));
+    if (_playedSongs.length > 100) {
+      _playedSongs.removeRange(100, _playedSongs.length);
+    }
+    unawaited(() async {
+      try {
+        await _ensurePlayedHistoryLoaded();
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+            _playedHistoryKey,
+            jsonEncode([
+              for (final p in _playedSongs)
+                {'title': p.title, 'artist': p.artist},
+              // ids ride along on a title-less entry list below
+            ]));
+        await prefs.setString(
+            '${_playedHistoryKey}_ids', jsonEncode(_playedOnlineIds.toList()));
+      } catch (_) {}
+    }());
+  }
+
+  /// True when this online song already played (by id, or same core
+  /// title from a different channel). Sync best-effort for UI queue
+  /// builders; the async paths load persisted history first.
+  bool wasPlayedOnline(String? onlineId, String title, String? artist) {
+    if (onlineId != null &&
+        onlineId.isNotEmpty &&
+        _playedOnlineIds.contains(onlineId)) {
+      return true;
+    }
+    return isPlayedSong(title, artist, _playedSongs);
+  }
+
   Timer? _sleepTimer;
   DateTime? _sleepEndTime;
   bool _sleepEndOfSong = false;
@@ -240,8 +321,15 @@ class AudioPlayerService extends ChangeNotifier {
         final track = currentPlaylist[index];
         _recordTasteForPrevious(nextTrack: track);
         
-        // Remove track if it exists to bubble it to the top
-        _playbackHistory.removeWhere((t) => t.id == track.id);
+        // Remove track if it exists to bubble it to the top.
+        // (Online tracks have null id: match on onlineId there, or
+        // every online entry would be wiped by the next one.)
+        _playbackHistory.removeWhere((t) =>
+            (track.id != null && t.id == track.id) ||
+            (track.onlineId != null &&
+                track.onlineId!.isNotEmpty &&
+                t.onlineId == track.onlineId));
+        _recordPlayedOnline(track);
         _playbackHistory.insert(0, track);
         
         // Cap history to 50 items to prevent memory growth
@@ -697,7 +785,8 @@ class AudioPlayerService extends ChangeNotifier {
     _currentAutoNextSeedVideoId = seedTrackId;
     _currentAutoNextSeedTitle = title;
     _currentAutoNextSeedArtist = artist;
-    _queuedOnlineIds.clear();
+    // _queuedOnlineIds is NOT cleared: a song queued/played earlier
+    // in the session must not return under a new seed.
     if (seedTrackId.isNotEmpty) {
       _queuedOnlineIds.add(seedTrackId);
     }
@@ -717,7 +806,6 @@ class AudioPlayerService extends ChangeNotifier {
     _autoNextDeferTimer?.cancel();
     _autoNextDeferTimer = null;
     _isAutoNextEnabled = false;
-    _queuedOnlineIds.clear();
     _currentAutoNextSeedVideoId = null;
     _currentAutoNextSeedTitle = null;
     _currentAutoNextSeedArtist = null;
@@ -759,15 +847,45 @@ class AudioPlayerService extends ChangeNotifier {
       }
 
       debugPrint('AudioPlayerService: Fetching auto-next recommendations for "$seedTitle" ($seedId)...');
-      final candidates = await YoutubeService.instance.getRelatedOrAutoNextTracks(
+      await _ensurePlayedHistoryLoaded();
+      var candidates = await YoutubeService.instance.getRelatedOrAutoNextTracks(
         seedId,
         seedTitle,
         seedArtist,
       );
 
+      // Universal genre (none selected): related videos alone trap
+      // the queue in the seed's genre/singer. Blend in the universal
+      // Bollywood + Pakistani trending pool (search-cached, one calm
+      // request) so the queue stays a universal mix.
+      if (UserPreferencesService.instance.getPreferredGenres().isEmpty) {
+        try {
+          final universal = await YoutubeService.instance.searchVideos(
+              'latest Bollywood Pakistani trending songs mix');
+          final seen = candidates.map((c) => c.id).toSet();
+          // Interleave related/universal so neither owns the queue.
+          final blended = <OnlineSearchResult>[];
+          var ui = 0;
+          for (var i = 0; i < candidates.length; i++) {
+            blended.add(candidates[i]);
+            while (ui < universal.length && seen.contains(universal[ui].id)) {
+              ui++;
+            }
+            if (ui < universal.length) blended.add(universal[ui++]);
+          }
+          while (ui < universal.length) {
+            if (!seen.contains(universal[ui].id)) blended.add(universal[ui]);
+            ui++;
+          }
+          candidates = blended;
+        } catch (_) {}
+      }
+
       final unqueuedCandidates = candidates.where((c) {
         if (_queuedOnlineIds.contains(c.id)) return false;
         if (currentPlaylist.any((t) => t.onlineId == c.id)) return false;
+        // Already played (this or a previous session), any channel.
+        if (wasPlayedOnline(c.id, c.title, c.artist)) return false;
         return true;
       }).toList();
 
@@ -794,6 +912,7 @@ class AudioPlayerService extends ChangeNotifier {
           seedTitle,
           if (currentTrack != null) currentTrack!.title,
           ...currentPlaylist.map((t) => t.title),
+          ..._playedSongs.take(60).map((p) => p.title),
         ],
       );
       final placeholders = <Track>[];
@@ -1219,6 +1338,12 @@ class AudioPlayerService extends ChangeNotifier {
     // Auto-queue paths (auto-next, mixes, widget suggestions) must
     // never queue the same song again under a different channel /
     // upload title. Explicit user "Add to queue" stays allowed.
+    if (dedupeSameSong) await _ensurePlayedHistoryLoaded();
+    if (dedupeSameSong && wasPlayedOnline(track.onlineId, track.title, track.artist)) {
+      debugPrint(
+          'AudioPlayerService: Skipped already-played queue song: ${track.title}');
+      return false;
+    }
     if (dedupeSameSong &&
         currentPlaylist.any((t) =>
             (track.onlineId != null &&
