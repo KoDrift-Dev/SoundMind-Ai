@@ -607,6 +607,11 @@ class _HomeScreenState extends State<HomeScreen>
   /// background so scroll frames get the whole raster budget.
   /// ValueNotifier (not setState) so toggling never rebuilds the feed.
   final ValueNotifier<bool> _feedScrolling = ValueNotifier<bool>(false);
+
+  /// 0 at rest, 1 once scrolled: drives the soft fade under the pinned
+  /// tabs so it never dims the first section header at rest (user
+  /// 26 Dec: For You header half under topbar). Notifier, no rebuilds.
+  final ValueNotifier<double> _feedTopFade = ValueNotifier<double>(0);
   // _selectedTabIndex: 0 = For You, 1 = Offline, 2 = Online
   String _selectedCategory = AppStrings.allCategory;
   List<String> _dynamicCategories = [AppStrings.allCategory];
@@ -945,6 +950,7 @@ class _HomeScreenState extends State<HomeScreen>
     WidgetsBinding.instance.removeObserver(this);
     AudioRepository.instance.removeListener(_onRepositoryUpdated);
     _feedScrolling.dispose();
+    _feedTopFade.dispose();
     _youtubeService.dispose();
     super.dispose();
   }
@@ -2143,7 +2149,7 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
                 // Tight under the tab buttons (user 26 Dec): content
                 // starts almost right below them, no dead gap.
-                const SizedBox(height: 6),
+                const SizedBox(height: 12),
                 Expanded(
                   child: Stack(
                     children: [
@@ -2166,6 +2172,13 @@ class _HomeScreenState extends State<HomeScreen>
                         // depth 0 = the outer feed only; horizontal rails
                         // bubble their notifications up here too and used
                         // to trigger load-more from a sideways swipe.
+                        if (notification.depth == 0) {
+                          final fade =
+                              (notification.metrics.pixels / 28).clamp(0.0, 1.0);
+                          if ((fade - _feedTopFade.value).abs() > 0.02) {
+                            _feedTopFade.value = fade;
+                          }
+                        }
                         if (notification.depth == 0 &&
                             notification.metrics.extentAfter < 1400) {
                           if (_selectedTabIndex == 0) {
@@ -2205,18 +2218,26 @@ class _HomeScreenState extends State<HomeScreen>
                         top: 0,
                         left: 0,
                         right: 0,
-                        height: 34,
+                        height: 26,
                         child: IgnorePointer(
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                                colors: [
-                                  _tabWorldTopColor(_selectedTabIndex, isDark),
-                                  _tabWorldTopColor(_selectedTabIndex, isDark)
-                                      .withValues(alpha: 0),
-                                ],
+                          child: ValueListenableBuilder<double>(
+                            valueListenable: _feedTopFade,
+                            builder: (_, fade, __) => Opacity(
+                              opacity: fade,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: [
+                                      _tabWorldTopColor(
+                                          _selectedTabIndex, isDark),
+                                      _tabWorldTopColor(
+                                              _selectedTabIndex, isDark)
+                                          .withValues(alpha: 0),
+                                    ],
+                                  ),
+                                ),
                               ),
                             ),
                           ),
@@ -6893,7 +6914,7 @@ class _RecentlyPlayedRow extends StatelessWidget {
                             color: _HomeColors.secondaryText(isDark),
                           ),
                         ),
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 12),
                         Row(
                           children: [
                             Container(
