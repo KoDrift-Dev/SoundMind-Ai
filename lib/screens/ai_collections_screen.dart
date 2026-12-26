@@ -746,6 +746,8 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
             height: 32,
             child: ListView.builder(
               scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              cacheExtent: 800,
               itemCount: _filters.length,
               itemBuilder: (context, index) {
                 final filter = _filters[index];
@@ -1033,6 +1035,8 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
           height: 72,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
+            cacheExtent: 800,
             itemCount: AdvancedSmartRule.values.length,
             separatorBuilder: (_, _) => const SizedBox(width: 8),
             itemBuilder: (context, index) {

@@ -17,6 +17,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/track.dart';
 import '../online/models/online_search_result.dart';
+import 'youtube_service.dart';
 
 class TasteProfileService {
   TasteProfileService._internal();
@@ -417,7 +418,7 @@ class TasteProfileService {
     final search = _recentSearches.isNotEmpty ? _recentSearches.first : null;
     if (artist == null && genre == null && search == null) return const [];
     final queries = <String>[
-      if (genre != null) '$genre songs trending latest',
+      if (genre != null) YoutubeService.queryForGenre(genre),
       if (artist != null) '$artist songs similar artists trending latest',
       if (search != null) '$search songs trending latest',
       if (genre != null) 'new $genre songs latest hits',
@@ -431,24 +432,26 @@ class TasteProfileService {
   /// all does it stay the general Pakistan & Bollywood mix.
   ({String label, List<String> queries}) trendingSection(
       List<String> preferredGenres) {
-    final genre = topGenreLabel;
-    if (genre != null) {
-      return (
-        label: 'Trending in $genre',
-        queries: [
-          '$genre songs trending latest',
-          'new $genre songs latest hits',
-        ],
-      );
-    }
+    // Selected genre (onboarding/settings) beats learned taste: if the
+    // user picked a genre, the feed must follow it (26 Dec report).
     if (preferredGenres.isNotEmpty) {
       final g = preferredGenres.first;
       return (
         label: 'Trending in $g',
         queries: [
-          '$g songs trending latest',
+          YoutubeService.queryForGenre(g),
           if (preferredGenres.length > 1)
-            '${preferredGenres[1]} songs trending latest',
+            YoutubeService.queryForGenre(preferredGenres[1]),
+        ],
+      );
+    }
+    final genre = topGenreLabel;
+    if (genre != null) {
+      return (
+        label: 'Trending in $genre',
+        queries: [
+          YoutubeService.queryForGenre(genre),
+          '$genre songs trending latest',
         ],
       );
     }

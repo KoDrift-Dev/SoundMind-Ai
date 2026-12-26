@@ -127,6 +127,9 @@ class _SoundMindAppState extends State<SoundMindApp>
       builder: (context, _) {
         final isDark = UserPreferencesService.instance.isDarkTheme;
         return MaterialApp(
+          // Smooth scrolling everywhere (26 Dec): iOS-style bouncing
+          // physics on every page/section, no overscroll glow stutter.
+          scrollBehavior: const _SmoothScrollBehavior(),
           navigatorKey: appNavigatorKey,
           title: 'SoundMind AI',
           debugShowCheckedModeBanner: false,
@@ -157,4 +160,20 @@ class _SoundMindAppState extends State<SoundMindApp>
       },
     );
   }
+}
+
+/// App-wide smooth scroll: bouncing physics for every scrollable
+/// (vertical lists, horizontal rails, grids, sheets) and no Android
+/// overscroll glow, which reads as a hitch at list edges.
+class _SmoothScrollBehavior extends MaterialScrollBehavior {
+  const _SmoothScrollBehavior();
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) =>
+      const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics());
+
+  @override
+  Widget buildOverscrollIndicator(
+          BuildContext context, Widget child, ScrollableDetails details) =>
+      child;
 }

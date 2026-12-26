@@ -1037,12 +1037,17 @@ class _HomeScreenState extends State<HomeScreen>
       // refresh (page 1, same queries) hit the 45-min cache and showed
       // the same songs. Variety now comes from rotating the QUERY each
       // load + dropping previously shown songs, not deep pages.
-      final featuredGenres = preferred.isNotEmpty
-          ? preferred
-          : (await _selectFeedGenres(weightedCount: 3, discoveryCount: 1));
-      final featuredQuery = personalized.isNotEmpty
-          ? personalized[rotation % personalized.length]
-          : '${YoutubeService.queryForGenre(featuredGenres[rotation % featuredGenres.length])} featured hits';
+      // Genre rules (26 Dec): selected genre leads the feed; learned
+      // taste only when nothing selected; neither = generic universal
+      // feed (latest Bollywood + Pakistani trending mix), never a
+      // random discovery genre.
+      final featuredQuery = preferred.isNotEmpty
+          ? YoutubeService.queryForGenre(
+              preferred[rotation % preferred.length])
+          : personalized.isNotEmpty
+              ? personalized[rotation % personalized.length]
+              : _trendingQueryVariants[
+                  rotation % _trendingQueryVariants.length];
       final trending = taste.trendingSection(preferred);
       _trendingLabel = trending.label;
       final trendingPool = <String>{
@@ -1107,14 +1112,14 @@ class _HomeScreenState extends State<HomeScreen>
       // reuses the popular pool re-ranked instead of another search.
       Future<void> loadSecondaryPools() async {
         final topGenres = <String>{
-          ...taste.topGenres.take(3).map((e) => e.key),
           ...preferred,
-          'Coke Studio',
-          'Bollywood',
-          'Qawali',
-          'Sufi',
-          'Punjabi',
-          'Indie',
+          if (preferred.isEmpty) ...taste.topGenres.take(3).map((e) => e.key),
+          // Generic mix only when no genre selected and no taste yet.
+          if (preferred.isEmpty && taste.topGenres.isEmpty) ...[
+            'Bollywood',
+            'Punjabi',
+            'Coke Studio',
+          ],
         }.toList();
         final genre = topGenres[rotation % topGenres.length];
         final yourMusicRaw = await _safeFeedSearch(
@@ -1513,6 +1518,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   Future<void> _loadSingles({bool refresh = false}) async {
     if (!mounted) return;
+    final genreAtStart = _selectedSinglesGenre;
     if (refresh) {
       setState(() {
         _singlesPage = 0;
@@ -1541,8 +1547,11 @@ class _HomeScreenState extends State<HomeScreen>
             forceRefresh: refresh),
         'Singles',
       );
+      // Genre changed while loading: this response is for the old
+      // genre, drop it instead of showing wrong-genre songs.
+      if (!mounted || genreAtStart != _selectedSinglesGenre) return;
       var effectivePage = page;
-      if (results.isEmpty) {
+      if (results.isEmpty && genreAtStart == 'All') {
         // Still nothing from search: seed from the feed pools the
         // user can already see, instead of "No singles available"
         // while Trending above is full of songs.
@@ -1592,6 +1601,7 @@ class _HomeScreenState extends State<HomeScreen>
       return;
     }
     _lastLoadMoreSinglesAt = now;
+    final genreAtStart = _selectedSinglesGenre;
     setState(() => _isSinglesLoadingMore = true);
     try {
       // Real pagination of the same query, one page at a time. If a
@@ -1606,7 +1616,7 @@ class _HomeScreenState extends State<HomeScreen>
               priority: true),
           'Singles more',
         );
-        if (!mounted) return;
+        if (!mounted || genreAtStart != _selectedSinglesGenre) return;
         final existingIds = _singles.map((s) => s.id).toSet();
         final filtered = dedupeSameSongs(
           more.where((s) => !existingIds.contains(s.id)).toList(),
@@ -2102,60 +2112,82 @@ class _HomeScreenState extends State<HomeScreen>
             end: Alignment.bottomRight,
           ),
         ),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-          child: SafeArea(
+        // NOTE: no full-screen BackdropFilter here — it re-blurred the
+        // whole screen on every scroll frame and made both vertical and
+        // horizontal lists stutter (user report 26 Dec). Gradient stays.
+        child: SafeArea(
             top: true,
             bottom: false,
-            child: RefreshIndicator(
-              color: widget.accentColor,
-              backgroundColor: isDark
-                  ? const Color(0xFF161B27)
-                  : Colors.white,
-              onRefresh: _handlePullToRefresh,
-              child: NotificationListener<ScrollNotification>(
-                onNotification: (notification) {
-                  // The outer scroll view is the only real scroller;
-                  // inner grids are shrink-wrapped and never receive
-                  // these notifications (that is why Online Singles
-                  // never loaded more). Drive both tabs from here,
-                  // early enough that the next page lands before the
-                  // user hits the bottom.
-                  if (notification.metrics.extentAfter < 1400) {
-                    if (_selectedTabIndex == 0) {
-                      _loadMoreForYou();
-                    } else if (_selectedTabIndex == 2) {
-                      _loadMoreSingles();
+            // Top bar + For You/Offline/Online tabs are PINNED above the
+            // scroll view (user request 26 Dec): scrolling the feed must
+            // never hide them. Only the tab content below scrolls.
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SizedBox(height: 8),
+                _HomeHeader(
+                  accentColor: widget.accentColor,
+                  onSearchTap: () => _openSearch(context),
+                ),
+                const SizedBox(height: 16),
+                _ScanProgressBanner(accentColor: widget.accentColor),
+                HomeTabBar(
+                  selectedIndex: _selectedTabIndex,
+                  accentColor: widget.accentColor,
+                  isDark: isDark,
+                  showOfflineTab: true,
+                  onTabChanged: (index) {
+                    if (_selectedTabIndex == index) return;
+                    HapticFeedback.selectionClick();
+                    setState(() => _selectedTabIndex = index);
+                    if (index == 2) {
+                      _loadOnlineTabIfNeeded();
                     }
-                  }
-                  return false;
-                },
-                child: CustomScrollView(
-                physics: const AlwaysScrollableScrollPhysics(
-                    parent: BouncingScrollPhysics()),
-                slivers: [
-                  SliverToBoxAdapter(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const SizedBox(height: 8),
-                        _HomeHeader(
-                          accentColor: widget.accentColor,
-                          onSearchTap: () => _openSearch(context),
-                        ),
-                        const SizedBox(height: 16),
-                        _ScanProgressBanner(accentColor: widget.accentColor),
-                        _buildBody(isDark),
-                        const SizedBox(height: 190),
-                      ],
+                  },
+                ),
+                const SizedBox(height: 20),
+                Expanded(
+                  child: RefreshIndicator(
+                    color: widget.accentColor,
+                    backgroundColor:
+                        isDark ? const Color(0xFF161B27) : Colors.white,
+                    onRefresh: _handlePullToRefresh,
+                    child: NotificationListener<ScrollNotification>(
+                      onNotification: (notification) {
+                        // Drive infinite scroll for both tabs from the
+                        // outer scroller, early enough that the next page
+                        // lands before the user hits the bottom.
+                        if (notification.metrics.extentAfter < 1400) {
+                          if (_selectedTabIndex == 0) {
+                            _loadMoreForYou();
+                          } else if (_selectedTabIndex == 2) {
+                            _loadMoreSingles();
+                          }
+                        }
+                        return false;
+                      },
+                      child: CustomScrollView(
+                        cacheExtent: 1200,
+                        physics: const AlwaysScrollableScrollPhysics(
+                            parent: BouncingScrollPhysics()),
+                        slivers: [
+                          SliverToBoxAdapter(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _buildBody(isDark),
+                                const SizedBox(height: 190),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ],
                 ),
-              ),
+              ],
             ),
           ),
-        ),
       ),
     );
   }
@@ -2176,27 +2208,8 @@ class _HomeScreenState extends State<HomeScreen>
       );
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        HomeTabBar(
-          selectedIndex: _selectedTabIndex,
-          accentColor: widget.accentColor,
-          isDark: isDark,
-          showOfflineTab: true,
-          onTabChanged: (index) {
-            if (_selectedTabIndex == index) return;
-            HapticFeedback.selectionClick();
-            setState(() => _selectedTabIndex = index);
-            if (index == 2) {
-              _loadOnlineTabIfNeeded();
-            }
-          },
-        ),
-        const SizedBox(height: 20),
-        _buildTabContent(isDark),
-      ],
-    );
+    // Tab bar lives pinned in build(); body is only the tab content.
+    return _buildTabContent(isDark);
   }
 
   Widget _buildTabContent(bool isDark) {
@@ -3529,6 +3542,8 @@ class _OnlineView extends StatelessWidget {
           height: 38,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
+            cacheExtent: 800,
             padding: const EdgeInsets.symmetric(horizontal: 20),
             itemCount: availableSinglesGenres.length,
             separatorBuilder: (_, __) => const SizedBox(width: 8),
@@ -3830,6 +3845,8 @@ class _OnlineTopTracksStrip extends StatelessWidget {
         height: 168,
         child: ListView.separated(
           scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
+            cacheExtent: 800,
           padding: const EdgeInsets.symmetric(horizontal: 20),
           itemCount: 5,
           separatorBuilder: (_, __) => const SizedBox(width: 12),
@@ -3851,6 +3868,8 @@ class _OnlineTopTracksStrip extends StatelessWidget {
       height: 168,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
+            cacheExtent: 800,
         padding: const EdgeInsets.symmetric(horizontal: 20),
         itemCount: tracks.length,
         separatorBuilder: (_, __) => const SizedBox(width: 12),
@@ -6226,6 +6245,8 @@ class _PopularSongsStrip extends StatelessWidget {
       height: 170,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
+            cacheExtent: 800,
         padding: const EdgeInsets.symmetric(horizontal: 20),
         itemCount: items.length,
         separatorBuilder: (_, __) => const SizedBox(width: 14),
@@ -6544,6 +6565,8 @@ class _RecentlyPlayedRow extends StatelessWidget {
       height: 94,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
+            cacheExtent: 800,
         padding: const EdgeInsets.symmetric(horizontal: 20),
         itemCount: display.length,
         separatorBuilder: (_, __) => const SizedBox(width: 14),

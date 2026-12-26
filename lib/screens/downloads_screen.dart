@@ -466,6 +466,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
           // Filter chips: All, Completed, Failed, In Progress
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
             child: Row(
               children: ['All', 'Completed', 'Failed', 'In Progress'].map((status) {
                 final isSelected = _filterStatus == status;
