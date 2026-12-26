@@ -67,14 +67,14 @@ class SoundMindWidgetProvider : AppWidgetProvider() {
         )
         val editor = prefs.edit()
         when (action) {
-            "toggle" -> if (prefs.getBoolean("flutter.sm_widget_has_track", false)) {
+            "toggle" -> if (prefs.all["flutter.sm_widget_has_track"] as? Boolean == true) {
                 editor.putBoolean(
                     "flutter.sm_widget_playing",
-                    !prefs.getBoolean("flutter.sm_widget_playing", false)
+                    !(prefs.all["flutter.sm_widget_playing"] as? Boolean ?: false)
                 )
             }
             "suggestion" -> {
-                val entry = suggestionAt(prefs.getString(KEY_SUGGESTIONS, null), index)
+                val entry = suggestionAt(prefs.all[KEY_SUGGESTIONS] as? String, index)
                 if (entry != null) {
                     editor.putString("flutter.sm_widget_title", entry.first)
                     editor.putString("flutter.sm_widget_artist", entry.second)
@@ -104,7 +104,7 @@ class SoundMindWidgetProvider : AppWidgetProvider() {
         const val EXTRA_ACTION = "widget_action"
         const val EXTRA_INDEX = "widget_index"
         private const val KEY_SUGGESTIONS = "flutter.sm_widget_suggestions"
-        private const val MAX_SUGGESTIONS = 4
+        private const val MAX_SUGGESTIONS = 2
 
         fun refreshAll(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
@@ -130,20 +130,24 @@ class SoundMindWidgetProvider : AppWidgetProvider() {
         }
 
         private fun updateWidget(context: Context, manager: AppWidgetManager, widgetId: Int) {
+          try {
             val prefs = context.getSharedPreferences(
                 "FlutterSharedPreferences", Context.MODE_PRIVATE
             )
-            val playing = prefs.getBoolean("flutter.sm_widget_playing", false)
-            val hasTrack = prefs.getBoolean("flutter.sm_widget_has_track", false)
+            // Type-safe reads: a mismatched stored type must never
+            // crash the provider ("Can't load widget").
+            val all = prefs.all
+            val playing = all["flutter.sm_widget_playing"] as? Boolean ?: false
+            val hasTrack = all["flutter.sm_widget_has_track"] as? Boolean ?: false
 
             val views = RemoteViews(context.packageName, R.layout.soundmind_widget)
             views.setTextViewText(
                 R.id.widget_title,
-                prefs.getString("flutter.sm_widget_title", "SoundMind")
+                (all["flutter.sm_widget_title"] as? String) ?: "SoundMind"
             )
             views.setTextViewText(
                 R.id.widget_artist,
-                prefs.getString("flutter.sm_widget_artist", "Pick a suggestion below")
+                (all["flutter.sm_widget_artist"] as? String) ?: "Pick a suggestion below"
             )
             views.setTextViewText(
                 R.id.widget_state,
@@ -153,9 +157,8 @@ class SoundMindWidgetProvider : AppWidgetProvider() {
                     else -> "For you"
                 }
             )
-            views.setImageViewResource(
-                R.id.widget_toggle,
-                if (playing) R.drawable.ic_widget_pause else R.drawable.ic_widget_play
+            views.setTextViewText(
+                R.id.widget_toggle, if (playing) "❚❚" else "▶"
             )
             views.setOnClickPendingIntent(
                 R.id.widget_prev, actionIntent(context, "prev", -1, 101)
@@ -168,19 +171,19 @@ class SoundMindWidgetProvider : AppWidgetProvider() {
             )
 
             val rowIds = intArrayOf(
-                R.id.sugg_row_0, R.id.sugg_row_1, R.id.sugg_row_2, R.id.sugg_row_3
+                R.id.sugg_row_0, R.id.sugg_row_1
             )
             val titleIds = intArrayOf(
-                R.id.sugg_title_0, R.id.sugg_title_1, R.id.sugg_title_2, R.id.sugg_title_3
+                R.id.sugg_title_0, R.id.sugg_title_1
             )
             val artistIds = intArrayOf(
-                R.id.sugg_artist_0, R.id.sugg_artist_1, R.id.sugg_artist_2, R.id.sugg_artist_3
+                R.id.sugg_artist_0, R.id.sugg_artist_1
             )
             val badgeIds = intArrayOf(
-                R.id.sugg_badge_0, R.id.sugg_badge_1, R.id.sugg_badge_2, R.id.sugg_badge_3
+                R.id.sugg_badge_0, R.id.sugg_badge_1
             )
             val suggestions = try {
-                JSONArray(prefs.getString(KEY_SUGGESTIONS, "[]") ?: "[]")
+                JSONArray((all[KEY_SUGGESTIONS] as? String) ?: "[]")
             } catch (_: Exception) {
                 JSONArray()
             }
@@ -213,6 +216,18 @@ class SoundMindWidgetProvider : AppWidgetProvider() {
                 )
             )
             manager.updateAppWidget(widgetId, views)
+          } catch (_: Exception) {
+            // Last resort: plain widget so the launcher never shows
+            // "Can't load widget" because of our code.
+            try {
+                val fallback = RemoteViews(context.packageName, R.layout.soundmind_widget)
+                fallback.setTextViewText(R.id.widget_title, "SoundMind")
+                fallback.setTextViewText(R.id.widget_artist, "Tap to open")
+                fallback.setViewVisibility(R.id.sugg_row_0, View.GONE)
+                fallback.setViewVisibility(R.id.sugg_row_1, View.GONE)
+                manager.updateAppWidget(widgetId, fallback)
+            } catch (_: Exception) { }
+          }
         }
     }
 }
