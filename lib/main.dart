@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:audio_service/audio_service.dart';
@@ -87,6 +88,11 @@ Future<void> main() async {
   } catch (e) {
     debugPrint('Queue restoration error: $e');
   }
+
+  // If a home-screen widget tap cold-started the app, run that action
+  // (play/pause/next/suggestion) now that playback state is restored.
+  unawaited(AudioPlayerService.instance.handleInitialWidgetAction());
+  unawaited(AudioPlayerService.instance.restoreSleepTimer());
 
   runApp(const SoundMindApp());
 }

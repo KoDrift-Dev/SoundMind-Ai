@@ -1044,14 +1044,14 @@ class _HomeScreenState extends State<HomeScreen>
       final featuredCombined = dedupeSameSongs(
         _dropPreviouslyShown(
             taste.rankOnline(featuredRaw), 8, _lastFeedOnlineIds),
-        titleOf: (t) => t.title,
+        titleOf: (t) => t.title, artistOf: (t) => t.artist,
       );
       final popularCombined = dedupeSameSongs(
         _dropPreviouslyShown(
             taste.rankOnline(popularRaw, sourceBoost: 6),
             8,
             _lastFeedOnlineIds),
-        titleOf: (t) => t.title,
+        titleOf: (t) => t.title, artistOf: (t) => t.artist,
       );
 
       if (featuredCombined.isNotEmpty || popularCombined.isNotEmpty) {
@@ -1064,13 +1064,16 @@ class _HomeScreenState extends State<HomeScreen>
           }
           _onlineFeedPool = dedupeSameSongs(
             taste.rankOnline([...featuredCombined, ...popularCombined]),
-            titleOf: (t) => t.title,
+            titleOf: (t) => t.title, artistOf: (t) => t.artist,
           ).take(80).toList();
           _moreForYouPool = [];
           _moreForYouPage = 1;
           _moreForYouQueryIndex = 0;
         });
         _lastFeedOnlineIds = _onlineFeedPool.map((t) => t.id).toSet();
+        // Keep the home-screen widget's online suggestions fresh.
+        unawaited(AudioPlayerService.instance
+            .publishWidgetOnlineSuggestions(_onlineFeedPool));
       }
 
       // SECONDARY sections: one extra genre search (rotating genre,
@@ -1099,7 +1102,7 @@ class _HomeScreenState extends State<HomeScreen>
         final yourMusicCombined = dedupeSameSongs(
           _dropPreviouslyShown(
               taste.rankOnline(yourMusicRaw), 10, _lastFeedOnlineIds),
-          titleOf: (t) => t.title,
+          titleOf: (t) => t.title, artistOf: (t) => t.artist,
         );
 
         // New Releases gets its OWN search: reusing popularRaw starved
@@ -1149,7 +1152,7 @@ class _HomeScreenState extends State<HomeScreen>
             _onlineFeedPool = dedupeSameSongs(
               taste.rankOnline(
                   [..._featuredOnlinePool, ..._popularOnlinePool, ...yourMusicCombined]),
-              titleOf: (t) => t.title,
+              titleOf: (t) => t.title, artistOf: (t) => t.artist,
             ).take(80).toList();
           }
           var newReleases = dedupeSameSongs(
@@ -1157,7 +1160,7 @@ class _HomeScreenState extends State<HomeScreen>
                 taste.rankOnline(newReleasesRaw, sourceBoost: 8),
                 12,
                 _lastFeedOnlineIds),
-            titleOf: (t) => t.title,
+            titleOf: (t) => t.title, artistOf: (t) => t.artist,
           );
           if (newReleases.length < 12) {
             // Top up from this round's other pools so the strip is
@@ -1167,7 +1170,7 @@ class _HomeScreenState extends State<HomeScreen>
                 ...newReleases,
                 ...taste.rankOnline([...yourMusicRaw, ...popularRaw]),
               ],
-              titleOf: (t) => t.title,
+              titleOf: (t) => t.title, artistOf: (t) => t.artist,
             );
           }
           _newReleasesPool = newReleases.take(30).toList();
@@ -1254,7 +1257,7 @@ class _HomeScreenState extends State<HomeScreen>
               .rankOnline(results, sourceBoost: 3)
               .where((t) => !existing.contains(t.id))
               .toList(),
-          titleOf: (t) => t.title,
+          titleOf: (t) => t.title, artistOf: (t) => t.artist,
           avoidTitles: [
             ..._moreForYouPool.reversed.take(60).map((t) => t.title),
             ..._onlineFeedPool.take(40).map((t) => t.title),
@@ -1618,7 +1621,7 @@ class _HomeScreenState extends State<HomeScreen>
         final existingIds = _singles.map((s) => s.id).toSet();
         final filtered = dedupeSameSongs(
           more.where((s) => !existingIds.contains(s.id)).toList(),
-          titleOf: (t) => t.title,
+          titleOf: (t) => t.title, artistOf: (t) => t.artist,
           avoidTitles: _singles.reversed.take(60).map((t) => t.title).toList(),
         );
         setState(() {
@@ -1675,7 +1678,7 @@ class _HomeScreenState extends State<HomeScreen>
         return;
       }
 
-      candidates = dedupeSameSongs(candidates, titleOf: (t) => t.title);
+      candidates = dedupeSameSongs(candidates, titleOf: (t) => t.title, artistOf: (t) => t.artist);
       candidates.shuffle();
       final first = candidates.first;
       // Spread artists so the queue is a mix, not one singer in a row.
@@ -1715,6 +1718,7 @@ class _HomeScreenState extends State<HomeScreen>
                     isMusic: true,
                     isResolving: false,
                   ),
+                  dedupeSameSong: true,
                 );
               }
             } catch (_) {}
@@ -1735,7 +1739,7 @@ class _HomeScreenState extends State<HomeScreen>
     final first = mix.tracks.first;
     final remaining = spreadByArtist(
       dedupeSameSongs(mix.tracks.skip(1).toList(),
-          titleOf: (t) => t.title, avoidTitles: [first.title]),
+          titleOf: (t) => t.title, artistOf: (t) => t.artist, avoidTitles: [first.title]),
       artistOf: (t) => t.artist,
       avoidFirstArtist: first.artist,
     );
@@ -1767,6 +1771,7 @@ class _HomeScreenState extends State<HomeScreen>
                 isMusic: true,
                 isResolving: false,
               ),
+              dedupeSameSong: true,
             );
           }
         } catch (_) {}

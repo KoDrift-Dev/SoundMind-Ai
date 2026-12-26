@@ -66,6 +66,46 @@ void main() {
       expect(isSameSongTitle('Afreen Afreen', 'x ~ Afreen Afreen anime'), isTrue);
       expect(isSameSongTitle('Afreen Afreen', 'Kahani Suno 2.0'), isFalse);
     });
+    test('same song from different channels is one song (Kadi Takre)', () {
+      // Screenshot 26 Dec: queue had Kadi Takre 3x from 3 channels.
+      expect(
+          isSameSongTitle('KADI TAKRE - NUSRAT FATEH ALI KHAN',
+              'Kadi Takre Te Haal Suna',
+              artistA: 'ARSH BEATZ', artistB: 'Mateen Bhat'),
+          isTrue);
+      expect(
+          isSameSongTitle('KADI TAKRE - NUSRAT FATEH ALI KHAN',
+              'KADI TAKRE - NUSRAT FATEH ALI KHAN',
+              artistA: 'ARSH BEATZ', artistB: 'Qawali X'),
+          isTrue);
+      // Different song by the same singer must NOT collapse.
+      expect(
+          isSameSongTitle('KADI TAKRE - NUSRAT FATEH ALI KHAN',
+              'INJH VICHRE - Nusrat Fateh Ali Khan',
+              artistA: 'ARSH BEATZ', artistB: 'Prod Synth'),
+          isFalse);
+      expect(
+          isSameSongTitle('Atif Aslam - Aadat', 'Atif Aslam - Tajdar e Haram',
+              artistA: 'Atif Aslam', artistB: 'Atif Aslam'),
+          isFalse);
+      expect(isSameSongTitle('Tum Hi Ho', 'Tum Hi Aana'), isFalse);
+      final pool = [
+        const _Song('Kadi Takre Te Haal Suna', 'Mateen Bhat'),
+        const _Song('KADI TAKRE - NUSRAT FATEH ALI KHAN', 'Qawali X'),
+        const _Song('INJH VICHRE - Nusrat Fateh Ali Khan', 'Prod Synth'),
+        const _Song('Pasoori', 'Ali Sethi'),
+        const _Song('Tu Jhoom', 'Abida Parveen'),
+      ];
+      final picked = pickDiverseArtists(pool,
+          artistOf: (s) => s.artist, count: 3,
+          titleOf: (s) => s.title,
+          avoidTitles: ['KADI TAKRE - NUSRAT FATEH ALI KHAN']);
+      expect(picked.map((s) => s.title), [
+        'INJH VICHRE - Nusrat Fateh Ali Khan',
+        'Pasoori',
+        'Tu Jhoom'
+      ]);
+    });
     test('queue excludes current variants and repeats, mixes artists', () {
       final pool = [
         const _Song('Afreen Afreen', 'Rahat Fateh Ali Khan'),

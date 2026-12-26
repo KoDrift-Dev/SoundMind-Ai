@@ -1375,6 +1375,8 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                       }, isDark: isDark),
                       StreamBuilder<Duration?>(
                         stream: AudioPlayerService.instance.sleepTimerStream,
+                        initialData:
+                            AudioPlayerService.instance.sleepTimerRemaining,
                         builder: (context, snapshot) {
                           String label = 'Sleep Timer';
                           if (snapshot.hasData && snapshot.data != null) {
@@ -1504,6 +1506,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
         return SafeArea(
           child: StreamBuilder<Duration?>(
             stream: AudioPlayerService.instance.sleepTimerStream,
+            initialData: AudioPlayerService.instance.sleepTimerRemaining,
             builder: (context, snapshot) {
               final activeDuration = snapshot.data;
               final bool isOff = activeDuration == null || activeDuration == Duration.zero;
@@ -1594,6 +1597,16 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                       isSelected: isEndOfSong,
                       accentColor: accentColor,
                     ),
+                    _buildMenuTile(
+                      Icons.tune_rounded,
+                      'Custom Time…',
+                      () {
+                        Navigator.pop(context);
+                        _showCustomSleepTimerDialog();
+                      },
+                      isDark: isDark,
+                      accentColor: accentColor,
+                    ),
                     const SizedBox(height: 16),
                   ],
                 ),
@@ -1602,6 +1615,82 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
           ),
         );
       }
+    );
+  }
+
+  void _showCustomSleepTimerDialog() {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color accentColor = AccentColorHelper.resolve(context);
+    final remaining = AudioPlayerService.instance.sleepTimerRemaining;
+    double minutes = (remaining != null && remaining.inMinutes > 0)
+        ? remaining.inMinutes.toDouble().clamp(1, 180)
+        : 15;
+    showDialog(
+      context: context,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setState) {
+            return AlertDialog(
+              backgroundColor:
+                  isDark ? const Color(0xFF14102B) : Colors.white,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(24)),
+              title: Text('Custom Sleep Timer',
+                  style: TextStyle(
+                      color: isDark ? Colors.white : Colors.black87,
+                      fontWeight: FontWeight.bold)),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('${minutes.round()} minutes',
+                      style: TextStyle(
+                          color: accentColor,
+                          fontSize: 28,
+                          fontWeight: FontWeight.bold)),
+                  Slider(
+                    value: minutes,
+                    min: 1,
+                    max: 180,
+                    divisions: 179,
+                    activeColor: accentColor,
+                    label: '${minutes.round()} min',
+                    onChanged: (v) => setState(() => minutes = v),
+                  ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('1 min',
+                          style: TextStyle(
+                              color: isDark ? Colors.white54 : Colors.black54,
+                              fontSize: 12)),
+                      Text('3 hours',
+                          style: TextStyle(
+                              color: isDark ? Colors.white54 : Colors.black54,
+                              fontSize: 12)),
+                    ],
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                      backgroundColor: accentColor),
+                  onPressed: () {
+                    AudioPlayerService.instance
+                        .setSleepTimer(Duration(minutes: minutes.round()));
+                    Navigator.pop(context);
+                  },
+                  child: const Text('Set Timer'),
+                ),
+              ],
+            );
+          },
+        );
+      },
     );
   }
 

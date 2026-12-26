@@ -47,16 +47,75 @@ String normalizeSongTitle(String title) {
 List<String> _titleWords(String title) =>
     normalizeSongTitle(title).split(' ').where((w) => w.isNotEmpty).toList();
 
+/// Words too generic to identify a song by their first two words
+/// ("Tum Hi Ho" vs "Tum Hi Aana" are different songs).
+const _genericTitleWords = {
+  'dil', 'tum', 'mera', 'meri', 'mere', 'tera', 'teri', 'tere',
+  'ishq', 'pyar', 'mohabbat', 'main', 'mein', 'hai', 'ho', 'na',
+  'ki', 'ka', 'ke', 'ko', 'se', 'bhi', 'aur', 'zindagi', 'sanam',
+  'jaan', 'hi', 'the', 'a', 'an', 'my', 'your', 'love', 'song',
+};
+
+/// Spelling-variant tolerant word equality ("takre" ~ "takraan" is
+/// too far, but "takre" ~ "takray" / "afreen" ~ "afrin" collapse).
+bool _wordEq(String a, String b) {
+  if (a == b) return true;
+  if (a.length < 5 || b.length < 5) return false;
+  if ((a.length - b.length).abs() > 1) return false;
+  var diff = 0;
+  final n = a.length < b.length ? a.length : b.length;
+  for (var i = 0; i < n; i++) {
+    if (a[i] != b[i] && ++diff > 1) return false;
+  }
+  return true;
+}
+
+bool _wordsPrefixMatch(List<String> shorter, List<String> longer) {
+  if (shorter.length > longer.length) return false;
+  for (var i = 0; i < shorter.length; i++) {
+    if (!_wordEq(shorter[i], longer[i])) return false;
+  }
+  return true;
+}
+
+/// The core song-name segment of an upload title. Uploads of one song
+/// from different channels look like "KADI TAKRE - NUSRAT FATEH ALI
+/// KHAN", "Kadi Takre Te Haal Suna" and "KADI TAKRE - NUSRAT ...":
+/// the full titles share little, but the core segment (before the
+/// dash/pipe, skipping a segment that is just the artist/channel
+/// name) is the same song name.
+List<String> _coreTitleWords(String title, String? artist) {
+  final artistWords = artist == null
+      ? const <String>[]
+      : normalizeArtistName(artist)
+          .split(' ')
+          .where((w) => w.isNotEmpty)
+          .toList();
+  final segments = title
+      .split(RegExp(r'\s+[-–—|:•·]\s+|\s*\|\s*'))
+      .map(_titleWords)
+      .where((w) => w.isNotEmpty)
+      .toList();
+  if (segments.isEmpty) return _titleWords(title);
+  for (final segment in segments) {
+    final isArtistSegment = artistWords.isNotEmpty &&
+        segment.every(artistWords.contains);
+    if (!isArtistSegment) return segment;
+  }
+  return segments.first;
+}
+
 /// True when two titles are the same song (exact key, one a prefix
-/// of the other, or >=80% word overlap) — variants/re-uploads.
-bool isSameSongTitle(String a, String b) {
+/// of the other, >=80% word overlap, or the same core song-name
+/// segment) — variants/re-uploads from different channels.
+bool isSameSongTitle(String a, String b,
+    {String? artistA, String? artistB}) {
   final wa = _titleWords(a), wb = _titleWords(b);
   if (wa.isEmpty || wb.isEmpty) return false;
   if (wa.join(' ') == wb.join(' ')) return true;
   final shorter = wa.length <= wb.length ? wa : wb;
   final longer = wa.length <= wb.length ? wb : wa;
-  if (shorter.length >= 2 &&
-      longer.take(shorter.length).join(' ') == shorter.join(' ')) {
+  if (shorter.length >= 2 && _wordsPrefixMatch(shorter, longer)) {
     return true;
   }
   // Repeated-word titles ("Afreen Afreen") inside a longer garbled
@@ -67,7 +126,36 @@ bool isSameSongTitle(String a, String b) {
   final setA = wa.toSet(), setB = wb.toSet();
   final overlap = setA.intersection(setB).length;
   final denom = setA.length < setB.length ? setA.length : setB.length;
-  return denom >= 2 && overlap / denom >= 0.8;
+  if (denom >= 2 && overlap / denom >= 0.8) return true;
+
+  // Core song-name segment: "Kadi Takre" (before "- Nusrat ...")
+  // vs "Kadi Takre Te Haal Suna" — same song, different channels.
+  final coreA = _coreTitleWords(a, artistA);
+  final coreB = _coreTitleWords(b, artistB);
+  if (coreA.isEmpty || coreB.isEmpty) return false;
+  final coreShort = coreA.length <= coreB.length ? coreA : coreB;
+  final coreLong = coreA.length <= coreB.length ? coreB : coreA;
+  if (coreShort.length >= 2 && _wordsPrefixMatch(coreShort, coreLong)) {
+    return true;
+  }
+  if (coreShort.length == 1 &&
+      coreShort.first.length >= 4 &&
+      coreLong.isNotEmpty &&
+      _wordEq(coreShort.first, coreLong.first) &&
+      coreLong.length == 1) {
+    return true;
+  }
+  // Same distinctive opening two words, even when the rest of the
+  // upload title is channel/artist noise in different places.
+  if (coreA.length >= 2 &&
+      coreB.length >= 2 &&
+      _wordEq(coreA[0], coreB[0]) &&
+      _wordEq(coreA[1], coreB[1]) &&
+      !_genericTitleWords.contains(coreA[0]) &&
+      !_genericTitleWords.contains(coreA[1])) {
+    return true;
+  }
+  return false;
 }
 
 /// Drops same-song variants, keeping first occurrence. Also drops
@@ -75,16 +163,31 @@ bool isSameSongTitle(String a, String b) {
 List<T> dedupeSameSongs<T>(
   List<T> items, {
   required String Function(T item) titleOf,
+  String Function(T item)? artistOf,
   List<String> avoidTitles = const [],
 }) {
   final kept = <T>[];
   final keptTitles = <String>[];
+  final keptArtists = <String?>[];
   for (final item in items) {
     final title = titleOf(item);
-    if (avoidTitles.any((t) => isSameSongTitle(title, t))) continue;
-    if (keptTitles.any((t) => isSameSongTitle(title, t))) continue;
+    final artist = artistOf?.call(item);
+    if (avoidTitles
+        .any((t) => isSameSongTitle(title, t, artistA: artist))) {
+      continue;
+    }
+    var duplicate = false;
+    for (var i = 0; i < keptTitles.length; i++) {
+      if (isSameSongTitle(title, keptTitles[i],
+          artistA: artist, artistB: keptArtists[i])) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (duplicate) continue;
     kept.add(item);
     keptTitles.add(title);
+    keptArtists.add(artist);
   }
   return kept;
 }
@@ -112,7 +215,7 @@ List<T> pickDiverseArtists<T>(
   // variants are excluded outright — even if the pool is thin.
   if (titleOf != null) {
     candidates = dedupeSameSongs(candidates,
-        titleOf: titleOf, avoidTitles: avoidTitles);
+        titleOf: titleOf, artistOf: artistOf, avoidTitles: avoidTitles);
     if (candidates.isEmpty) return const [];
   }
   final avoid = avoidArtists.map(normalizeArtistName).toSet()

@@ -1,5 +1,6 @@
 // audio_player_service.dart
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,7 @@ import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import '../models/track.dart';
+import '../online/models/online_search_result.dart';
 import '../repositories/audio_repository.dart';
 import 'equalizer_service.dart';
 import 'youtube_service.dart';
@@ -89,6 +91,8 @@ class AudioPlayerService extends ChangeNotifier {
 
   Timer? _sleepTimer;
   DateTime? _sleepEndTime;
+  bool _sleepEndOfSong = false;
+  StreamSubscription<ProcessingState>? _sleepEndSub;
   final StreamController<Duration?> _sleepTimerStreamCtrl = StreamController<Duration?>.broadcast();
   Stream<Duration?> get sleepTimerStream => _sleepTimerStreamCtrl.stream;
 
@@ -182,6 +186,21 @@ class AudioPlayerService extends ChangeNotifier {
 
     // Home-screen widget play/pause state.
     player.playingStream.listen((_) => _updateHomeWidget());
+    // Widget buttons (prev/play-pause/next/suggestion tap) arrive here
+    // from the native provider while the process is alive, so controls
+    // work from the home screen WITHOUT opening the app UI.
+    _widgetChannel.setMethodCallHandler((call) async {
+      if (call.method == 'widgetAction') {
+        final args = (call.arguments as Map?) ?? const {};
+        await handleWidgetAction(
+          args['action'] as String? ?? '',
+          index: (args['index'] as num?)?.toInt() ?? -1,
+        );
+      }
+      return null;
+    });
+    // Seed widget suggestions (offline library + last online pool).
+    unawaited(refreshWidgetSuggestions());
 
     // Listen for playback events and decode errors to gracefully skip corrupted tracks
     player.playbackEventStream.listen(
@@ -281,11 +300,309 @@ class AudioPlayerService extends ChangeNotifier {
       final t = track ?? currentTrack;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('sm_widget_title', t?.title ?? 'SoundMind');
-      await prefs.setString('sm_widget_artist', t?.artist ?? 'Tap to open');
+      await prefs.setString('sm_widget_artist',
+          t?.artist ?? 'Pick a suggestion below');
       await prefs.setBool('sm_widget_playing', player.playing);
+      await prefs.setBool('sm_widget_has_track', t != null);
       await _widgetChannel.invokeMethod('updateWidget');
     } catch (_) {
       // Widget is best-effort; never disturb playback.
+    }
+  }
+
+  // ─────────────────── Smart home-screen widget ───────────────────
+  // The widget shows offline + online suggestions and, once something
+  // is playing, prev / play-pause / next controls. Suggestions are
+  // persisted as JSON in SharedPreferences; the native provider only
+  // renders them and forwards taps back here.
+
+  static const _widgetSuggestionsKey = 'sm_widget_suggestions';
+  static const _widgetOnlinePoolKey = 'sm_widget_online_pool';
+
+  Map<String, dynamic> _widgetEntry({
+    required String title,
+    required String artist,
+    required bool online,
+    String? onlineId,
+    String? filePath,
+    String artUrl = '',
+    int? durationMs,
+  }) =>
+      {
+        'title': title,
+        'artist': artist,
+        'online': online,
+        'onlineId': onlineId,
+        'filePath': filePath,
+        'artUrl': artUrl,
+        'durationMs': durationMs,
+      };
+
+  /// Home feed calls this with its fresh taste-ranked online pool so
+  /// widget suggestions stay current; the pool is persisted so the
+  /// widget still has online suggestions after a cold start.
+  Future<void> publishWidgetOnlineSuggestions(
+      List<OnlineSearchResult> online) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final entries = online
+          .where((t) => t.id.isNotEmpty)
+          .take(12)
+          .map((t) => _widgetEntry(
+                title: t.title,
+                artist: t.artist,
+                online: true,
+                onlineId: t.id,
+                artUrl: t.thumbnailUrl ?? '',
+              ))
+          .toList();
+      if (entries.isNotEmpty) {
+        await prefs.setString(_widgetOnlinePoolKey, jsonEncode(entries));
+      }
+    } catch (_) {}
+    await refreshWidgetSuggestions();
+  }
+
+  /// Rebuild the interleaved offline/online suggestion list (max 4):
+  /// offline = favorites / most-played / recently played library music
+  /// (rules-filtered via getMusicOnlyTracks), online = last published
+  /// home pool, falling back to online tracks from playback history.
+  Future<void> refreshWidgetSuggestions() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+
+      var online = <Map<String, dynamic>>[];
+      final poolJson = prefs.getString(_widgetOnlinePoolKey);
+      if (poolJson != null && poolJson.isNotEmpty) {
+        online = (jsonDecode(poolJson) as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      }
+      if (online.isEmpty) {
+        online = _playbackHistory
+            .where((t) => t.onlineId != null && t.onlineId!.isNotEmpty)
+            .map((t) => _widgetEntry(
+                  title: t.title,
+                  artist: t.artist,
+                  online: true,
+                  onlineId: t.onlineId,
+                  artUrl: t.artUrl,
+                  durationMs: t.duration,
+                ))
+            .toList();
+      }
+
+      final library = await AudioRepository.instance.getMusicOnlyTracks();
+      final offlineTracks = library.where((t) => t.isOfflineTrack).toList()
+        ..sort((a, b) {
+          if (a.isFavorite != b.isFavorite) return a.isFavorite ? -1 : 1;
+          final byPlays = b.playCount.compareTo(a.playCount);
+          if (byPlays != 0) return byPlays;
+          final aLast = a.lastPlayed?.millisecondsSinceEpoch ?? 0;
+          final bLast = b.lastPlayed?.millisecondsSinceEpoch ?? 0;
+          return bLast.compareTo(aLast);
+        });
+      final offline = offlineTracks
+          .take(8)
+          .map((t) => _widgetEntry(
+                title: t.title,
+                artist: t.artist,
+                online: false,
+                filePath: t.filePath,
+                artUrl: t.artUrl,
+                durationMs: t.duration,
+              ))
+          .toList();
+
+      // Interleave online/offline, skip the currently playing song and
+      // duplicate titles, cap at 4 rows the widget can show.
+      final currentTitle = currentTrack?.title;
+      final mixed = <Map<String, dynamic>>[];
+      var oi = 0, fi = 0;
+      while (mixed.length < 4 && (oi < online.length || fi < offline.length)) {
+        for (final pickOnline in [true, false]) {
+          if (mixed.length >= 4) break;
+          final source = pickOnline ? online : offline;
+          var i = pickOnline ? oi : fi;
+          while (i < source.length) {
+            final entry = source[i++];
+            final entryTitle = entry['title'] as String? ?? '';
+            if (entryTitle.trim().isEmpty) continue;
+            // Same song from another channel must not repeat here
+            // either, nor duplicate the currently playing song.
+            if (currentTitle != null &&
+                isSameSongTitle(entryTitle, currentTitle,
+                    artistA: entry['artist'] as String?,
+                    artistB: currentTrack?.artist)) {
+              continue;
+            }
+            if (mixed.any((m) => isSameSongTitle(
+                entryTitle, m['title'] as String? ?? '',
+                artistA: entry['artist'] as String?,
+                artistB: m['artist'] as String?))) {
+              continue;
+            }
+            mixed.add(entry);
+            break;
+          }
+          if (pickOnline) {
+            oi = i;
+          } else {
+            fi = i;
+          }
+        }
+      }
+
+      await prefs.setString(_widgetSuggestionsKey, jsonEncode(mixed));
+      await _widgetChannel.invokeMethod('updateWidget');
+    } catch (_) {
+      // Widget is best-effort; never disturb playback.
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> _widgetSuggestions() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_widgetSuggestionsKey);
+      if (raw == null || raw.isEmpty) return const [];
+      return (jsonDecode(raw) as List)
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Cold start: the native side stored the widget tap that launched
+  /// the app; execute it once playback state is restored.
+  Future<void> handleInitialWidgetAction() async {
+    try {
+      final args =
+          await _widgetChannel.invokeMapMethod<String, dynamic>(
+              'getInitialWidgetAction');
+      if (args == null) return;
+      await handleWidgetAction(
+        args['action'] as String? ?? '',
+        index: (args['index'] as num?)?.toInt() ?? -1,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> handleWidgetAction(String action, {int index = -1}) async {
+    try {
+      switch (action) {
+        case 'toggle':
+          if (currentTrack == null ||
+              player.processingState == ProcessingState.idle) {
+            await _playWidgetSuggestion(0);
+          } else if (player.playing) {
+            await player.pause();
+          } else {
+            await player.play();
+          }
+          break;
+        case 'next':
+          if (currentTrack == null) {
+            await _playWidgetSuggestion(0);
+          } else {
+            await skipToNext();
+            if (!player.playing) await player.play();
+          }
+          break;
+        case 'prev':
+          if (currentTrack == null) {
+            await _playWidgetSuggestion(0);
+          } else {
+            await skipToPrevious();
+            if (!player.playing) await player.play();
+          }
+          break;
+        case 'suggestion':
+          await _playWidgetSuggestion(index);
+          break;
+      }
+    } catch (e) {
+      debugPrint('AudioPlayerService: widget action $action failed: $e');
+    }
+    await _updateHomeWidget();
+    unawaited(refreshWidgetSuggestions());
+  }
+
+  Future<void> _playWidgetSuggestion(int index) async {
+    final suggestions = await _widgetSuggestions();
+    if (suggestions.isEmpty || index < 0 || index >= suggestions.length) {
+      // Nothing cached yet (fresh install): fall back to library music.
+      await playMusicOnly();
+      return;
+    }
+    final entry = suggestions[index];
+    if (entry['online'] != true) {
+      // Offline: queue all offline suggestions so next/prev work.
+      final offline = suggestions.where((e) => e['online'] != true).toList();
+      final tracks = offline
+          .map((e) => Track(
+                filePath: e['filePath'] as String?,
+                title: e['title'] as String? ?? '',
+                artist: e['artist'] as String? ?? '',
+                artUrl: e['artUrl'] as String? ?? '',
+                duration: (e['durationMs'] as num?)?.toInt(),
+                isMusic: true,
+              ))
+          .toList();
+      final at = offline.indexOf(entry);
+      await loadPlaylist(tracks, at < 0 ? 0 : at);
+      return;
+    }
+
+    // Online: same single foreground resolve as tapping in the app
+    // (one resolve at a time, pacing/cooldown untouched), then queue
+    // the remaining online suggestions paced in the background.
+    final pending = Track(
+      onlineId: entry['onlineId'] as String?,
+      title: entry['title'] as String? ?? '',
+      artist: entry['artist'] as String? ?? '',
+      artUrl: entry['artUrl'] as String? ?? '',
+      duration: (entry['durationMs'] as num?)?.toInt(),
+      isMusic: true,
+      isResolving: true,
+    );
+    await loadPlaylist([pending], 0);
+    final youtube = YoutubeService();
+    final streamUrl = await youtube.getAudioStreamUrl(pending.onlineId ?? '');
+    if (streamUrl != null && streamUrl.isNotEmpty) {
+      await hydratePendingTrack(streamUrl);
+      final rest = suggestions
+          .where((e) => e['online'] == true && e != entry)
+          .take(3)
+          .toList();
+      unawaited(() async {
+        for (final item in rest) {
+          await Future.delayed(const Duration(seconds: 4));
+          try {
+            final url = await youtube.getAudioStreamUrl(
+                item['onlineId'] as String? ?? '',
+                background: true);
+            if (url != null && url.isNotEmpty) {
+              await addToQueue(
+                Track(
+                  onlineId: item['onlineId'] as String?,
+                  filePath: url,
+                  title: item['title'] as String? ?? '',
+                  artist: item['artist'] as String? ?? '',
+                  artUrl: item['artUrl'] as String? ?? '',
+                  isMusic: true,
+                ),
+                dedupeSameSong: true,
+              );
+            }
+          } catch (_) {}
+        }
+      }());
+    } else {
+      markPendingTrackFailed(youtube.lastStreamFailureMessage ??
+          'Could not stream this track. Please try another.');
     }
   }
 
@@ -490,7 +807,7 @@ class AudioPlayerService extends ChangeNotifier {
         );
         _queuedOnlineIds.add(candidate.id);
         placeholders.add(track);
-        await addToQueue(track);
+        await addToQueue(track, dedupeSameSong: true);
         _currentAutoNextSeedVideoId = candidate.id;
         _currentAutoNextSeedTitle = candidate.title;
         _currentAutoNextSeedArtist = candidate.artist;
@@ -845,9 +1162,24 @@ class AudioPlayerService extends ChangeNotifier {
   // ───────────────────────── QUEUE HARDENING (P4.2) ─────────────────────────
 
   /// Adds a verified music track to the end of the active playback queue.
-  Future<bool> addToQueue(Track track) async {
+  Future<bool> addToQueue(Track track,
+      {bool dedupeSameSong = false}) async {
     if (!track.isMusic) {
       debugPrint('AudioPlayerService: Rejected non-music track from playback queue: ${track.title}');
+      return false;
+    }
+    // Auto-queue paths (auto-next, mixes, widget suggestions) must
+    // never queue the same song again under a different channel /
+    // upload title. Explicit user "Add to queue" stays allowed.
+    if (dedupeSameSong &&
+        currentPlaylist.any((t) =>
+            (track.onlineId != null &&
+                track.onlineId!.isNotEmpty &&
+                t.onlineId == track.onlineId) ||
+            isSameSongTitle(track.title, t.title,
+                artistA: track.artist, artistB: t.artist))) {
+      debugPrint(
+          'AudioPlayerService: Skipped same-song queue duplicate: ${track.title}');
       return false;
     }
     currentPlaylist.add(track);
@@ -1142,49 +1474,120 @@ class AudioPlayerService extends ChangeNotifier {
   }
 
   // ───────────────────────── Sleep Timer ─────────────────────────
-  void setSleepTimer(Duration duration) {
+  // Persisted (end time / end-of-song mode) so the timer survives an
+  // app restart instead of silently resetting to Off. The remaining
+  // time is also readable synchronously: the broadcast stream alone
+  // has no replay, so a reopened menu used to show "Off" selected
+  // while a timer was actually running.
+  static const _sleepEndKey = 'sm_sleep_end_ms';
+  static const _sleepEndOfSongKey = 'sm_sleep_end_of_song';
+
+  /// Current sleep-timer state for UI initial values:
+  /// null = off, -1s = end of current song, else time remaining.
+  Duration? get sleepTimerRemaining {
+    if (_sleepEndOfSong) return const Duration(seconds: -1);
+    final end = _sleepEndTime;
+    if (end == null) return null;
+    final remaining = end.difference(DateTime.now());
+    return remaining.isNegative ? Duration.zero : remaining;
+  }
+
+  Future<void> _persistSleepTimer() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_sleepEndOfSong) {
+        await prefs.setBool(_sleepEndOfSongKey, true);
+        await prefs.remove(_sleepEndKey);
+      } else if (_sleepEndTime != null) {
+        await prefs.setBool(_sleepEndOfSongKey, false);
+        await prefs.setInt(
+            _sleepEndKey, _sleepEndTime!.millisecondsSinceEpoch);
+      } else {
+        await prefs.remove(_sleepEndKey);
+        await prefs.remove(_sleepEndOfSongKey);
+      }
+    } catch (_) {}
+  }
+
+  /// Restore a persisted sleep timer after app start. An end time
+  /// that already passed while the app was dead is cleared, not
+  /// fired (nothing is playing yet anyway).
+  Future<void> restoreSleepTimer() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool(_sleepEndOfSongKey) == true) {
+        setSleepTimerToEndOfSong();
+        return;
+      }
+      final endMs = prefs.getInt(_sleepEndKey);
+      if (endMs == null) return;
+      final remaining =
+          DateTime.fromMillisecondsSinceEpoch(endMs).difference(DateTime.now());
+      if (remaining.inSeconds <= 0) {
+        await prefs.remove(_sleepEndKey);
+        return;
+      }
+      setSleepTimer(remaining);
+    } catch (_) {}
+  }
+
+  void _cancelSleepInternals() {
     _sleepTimer?.cancel();
-    if (duration.inSeconds == 0) {
-      _sleepEndTime = null;
+    _sleepTimer = null;
+    // The end-of-song subscription MUST be cancelled too: it used to
+    // leak, so turning the timer Off (or picking minutes) still
+    // paused playback when the song ended.
+    _sleepEndSub?.cancel();
+    _sleepEndSub = null;
+    _sleepEndOfSong = false;
+    _sleepEndTime = null;
+  }
+
+  void setSleepTimer(Duration duration) {
+    _cancelSleepInternals();
+    if (duration.inSeconds <= 0) {
       _sleepTimerStreamCtrl.add(null);
+      unawaited(_persistSleepTimer());
       return;
     }
     _sleepEndTime = DateTime.now().add(duration);
     _sleepTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      final end = _sleepEndTime;
+      if (end == null) return;
       final now = DateTime.now();
-      if (now.isAfter(_sleepEndTime!)) {
+      if (now.isAfter(end)) {
         player.pause();
         cancelSleepTimer();
       } else {
-        _sleepTimerStreamCtrl.add(_sleepEndTime!.difference(now));
+        _sleepTimerStreamCtrl.add(end.difference(now));
       }
     });
     _sleepTimerStreamCtrl.add(duration);
+    unawaited(_persistSleepTimer());
   }
 
   void cancelSleepTimer() {
-    _sleepTimer?.cancel();
-    _sleepTimer = null;
-    _sleepEndTime = null;
+    _cancelSleepInternals();
     _sleepTimerStreamCtrl.add(null);
+    unawaited(_persistSleepTimer());
   }
 
   void setSleepTimerToEndOfSong() {
-    _sleepTimer?.cancel();
+    _cancelSleepInternals();
+    _sleepEndOfSong = true;
     _sleepTimerStreamCtrl.add(const Duration(seconds: -1));
-    StreamSubscription<ProcessingState>? sub;
-    sub = player.processingStateStream.listen((state) {
+    _sleepEndSub = player.processingStateStream.listen((state) {
       if (state == ProcessingState.completed) {
         player.pause();
         cancelSleepTimer();
-        sub?.cancel();
       }
     });
+    unawaited(_persistSleepTimer());
   }
 
   @override
   void dispose() {
-    _sleepTimer?.cancel();
+    _cancelSleepInternals();
     _sleepTimerStreamCtrl.close();
     _abRepeatStreamCtrl.close();
     _audioBoostStreamCtrl.close();
