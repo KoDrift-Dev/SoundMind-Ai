@@ -23,6 +23,7 @@ import '../services/download/online_download_helper.dart';
 import '../widgets/equalizer_sheet.dart';
 import '../widgets/lyrics_sheet.dart';
 import '../widgets/track_artwork.dart';
+import '../widgets/premium_pill.dart';
 import '../utils/duration_formatter.dart';
 import 'car_mode_screen.dart';
 import 'main_navigation.dart';
@@ -711,7 +712,6 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
           child: SingleChildScrollView(
             child: StatefulBuilder(
               builder: (sheetContext, setSheetState) {
-                final bool isLightAccent = accentColor.computeLuminance() > 0.5;
                 return Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                   child: Column(
@@ -731,26 +731,17 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                         runSpacing: 6,
                         children: speeds.map((s) {
                           final bool selected = (_speed - s).abs() < 0.01;
-                          final Color chipLabelColor = selected
-                              ? (isLightAccent ? Colors.black87 : Colors.white)
-                              : textColor;
-                          return ChoiceChip(
-                            label: Text('${s}x'),
+                          return PremiumPill(
+                            label: '${s}x',
                             selected: selected,
-                            selectedColor: accentColor,
-                            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            visualDensity: const VisualDensity(horizontal: -2, vertical: -3),
-                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                            backgroundColor: isDark ? Colors.white.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.05),
-                            side: BorderSide(
-                              color: selected ? accentColor : (isDark ? Colors.white12 : Colors.black12),
-                            ),
-                            labelStyle: TextStyle(
-                              color: chipLabelColor,
-                              fontSize: 12,
-                              fontWeight: selected ? FontWeight.bold : FontWeight.w500,
-                            ),
-                            onSelected: (_) {
+                            isDark: isDark,
+                            accentColor: accentColor,
+                            showCheck: true,
+                            height: 36,
+                            fontSize: 12,
+                            padding:
+                                const EdgeInsets.symmetric(horizontal: 14),
+                            onTap: () {
                               _setSpeed(s);
                               setSheetState(() {});
                             },
@@ -890,24 +881,20 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                     initialData: AudioPlayerService.instance.audioBoost,
                     builder: (context, snapshot) {
                       final currentBoost = snapshot.data ?? 1.0;
-                      final bool isLightAccent = accentColor.computeLuminance() > 0.5;
                       return Wrap(
                         spacing: 8,
                         children: kAudioBoostLevels.map((level) {
                           final bool selected = (currentBoost - level).abs() < 0.01;
-                          final Color chipLabelColor = selected
-                              ? (isLightAccent ? Colors.black87 : Colors.white)
-                              : textColor;
-                          return ChoiceChip(
-                            label: Text('${(level * 100).round()}%'),
+                          return PremiumPill(
+                            label: '${(level * 100).round()}%',
                             selected: selected,
-                            selectedColor: accentColor,
-                            backgroundColor: isDark ? Colors.white.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.05),
-                            side: BorderSide(
-                              color: selected ? accentColor : (isDark ? Colors.white12 : Colors.black12),
-                            ),
-                            labelStyle: TextStyle(color: chipLabelColor, fontWeight: selected ? FontWeight.bold : FontWeight.w500),
-                            onSelected: (_) => AudioPlayerService.instance.setAudioBoost(level),
+                            isDark: isDark,
+                            accentColor: accentColor,
+                            showCheck: true,
+                            height: 38,
+                            fontSize: 13,
+                            onTap: () => AudioPlayerService.instance
+                                .setAudioBoost(level),
                           );
                         }).toList(),
                       );

@@ -7,6 +7,36 @@ enum AvatarSilhouette {
 
   /// More voluminous, longer flowing hair silhouette outline.
   styleB,
+
+  /// Cap-wearing silhouette (flat cap + brim).
+  styleC,
+
+  /// Top-bun silhouette.
+  styleD,
+
+  /// Spiky-hair silhouette.
+  styleE,
+
+  /// Long straight hair falling to the shoulders.
+  styleF,
+}
+
+/// Extra flair drawn with the bust so presets feel genuinely different,
+/// not just recolours of the same silhouette.
+enum AvatarAccessory {
+  none,
+
+  /// Sunglasses across the face.
+  shades,
+
+  /// Vinyl disc halo behind the head.
+  vinyl,
+
+  /// Equalizer bars behind the shoulders.
+  eqBars,
+
+  /// Sparkle stars around the head.
+  sparkles,
 }
 
 /// Configuration object representing a curated music avatar preset.
@@ -16,6 +46,7 @@ class MusicAvatarConfig {
   final AvatarSilhouette silhouette;
   final List<Color> gradientColors;
   final bool showHeadphones;
+  final AvatarAccessory accessory;
 
   const MusicAvatarConfig({
     required this.id,
@@ -23,10 +54,11 @@ class MusicAvatarConfig {
     required this.silhouette,
     required this.gradientColors,
     this.showHeadphones = true,
+    this.accessory = AvatarAccessory.none,
   });
 }
 
-/// Curated set of 12 distinct music-themed avatar presets.
+/// Curated set of 20 distinct music-themed avatar presets.
 ///
 /// Hand-picked configurations alternating between Style A and Style B,
 /// paired with SoundMind AI multi-accent gradients, and headphones on for all.
@@ -138,6 +170,85 @@ const List<MusicAvatarConfig> kMusicAvatarPresets = [
     gradientColors: [Color(0xFF60A5FA), Color(0xFF1E293B)],
     showHeadphones: true,
   ),
+
+  // 13. Street Cap (cap silhouette, lime -> teal)
+  MusicAvatarConfig(
+    id: 'music_street_cap',
+    label: 'Street Cap',
+    silhouette: AvatarSilhouette.styleC,
+    gradientColors: [Color(0xFFA3E635), Color(0xFF0D9488)],
+    showHeadphones: true,
+  ),
+
+  // 14. DJ Shades (spiky + sunglasses, violet -> pink)
+  MusicAvatarConfig(
+    id: 'music_dj_shades',
+    label: 'DJ Shades',
+    silhouette: AvatarSilhouette.styleE,
+    gradientColors: [Color(0xFF8B5CF6), Color(0xFFEC4899)],
+    showHeadphones: true,
+    accessory: AvatarAccessory.shades,
+  ),
+
+  // 15. Vinyl Soul (bun + vinyl halo, amber -> violet)
+  MusicAvatarConfig(
+    id: 'music_vinyl_soul',
+    label: 'Vinyl Soul',
+    silhouette: AvatarSilhouette.styleD,
+    gradientColors: [Color(0xFFF59E0B), Color(0xFF7C3AED)],
+    showHeadphones: true,
+    accessory: AvatarAccessory.vinyl,
+  ),
+
+  // 16. Beat Bars (short hair + EQ bars, cyan -> blue)
+  MusicAvatarConfig(
+    id: 'music_beat_bars',
+    label: 'Beat Bars',
+    silhouette: AvatarSilhouette.styleA,
+    gradientColors: [Color(0xFF22D3EE), Color(0xFF2563EB)],
+    showHeadphones: true,
+    accessory: AvatarAccessory.eqBars,
+  ),
+
+  // 17. Starlight (long hair + sparkles, pink -> indigo)
+  MusicAvatarConfig(
+    id: 'music_starlight',
+    label: 'Starlight',
+    silhouette: AvatarSilhouette.styleF,
+    gradientColors: [Color(0xFFF9A8D4), Color(0xFF6366F1)],
+    showHeadphones: true,
+    accessory: AvatarAccessory.sparkles,
+  ),
+
+  // 18. Rap Flow (cap + shades, orange -> red)
+  MusicAvatarConfig(
+    id: 'music_rap_flow',
+    label: 'Rap Flow',
+    silhouette: AvatarSilhouette.styleC,
+    gradientColors: [Color(0xFFFB923C), Color(0xFFDC2626)],
+    showHeadphones: false,
+    accessory: AvatarAccessory.shades,
+  ),
+
+  // 19. Lo-fi Girl (bun + sparkles, peach -> rose)
+  MusicAvatarConfig(
+    id: 'music_lofi_bun',
+    label: 'Lo-fi Bun',
+    silhouette: AvatarSilhouette.styleD,
+    gradientColors: [Color(0xFFFDBA74), Color(0xFFF43F5E)],
+    showHeadphones: true,
+    accessory: AvatarAccessory.sparkles,
+  ),
+
+  // 20. Bass King (spiky + vinyl halo, emerald -> slate)
+  MusicAvatarConfig(
+    id: 'music_bass_king',
+    label: 'Bass King',
+    silhouette: AvatarSilhouette.styleE,
+    gradientColors: [Color(0xFF10B981), Color(0xFF334155)],
+    showHeadphones: true,
+    accessory: AvatarAccessory.vinyl,
+  ),
 ];
 
 /// Fallback resolver for previous icon-based preset IDs.
@@ -177,12 +288,14 @@ class MusicAvatarPainter extends CustomPainter {
   final List<Color> gradientColors;
   final bool showHeadphones;
   final Color? headphonesColor;
+  final AvatarAccessory accessory;
 
   const MusicAvatarPainter({
     required this.silhouette,
     required this.gradientColors,
     this.showHeadphones = true,
     this.headphonesColor,
+    this.accessory = AvatarAccessory.none,
   });
 
   @override
@@ -210,17 +323,30 @@ class MusicAvatarPainter extends CustomPainter {
       ..style = PaintingStyle.fill
       ..isAntiAlias = true;
 
-    // 2. Build the bust silhouette path (head, hair, neck, shoulders)
-    final Path silhouettePath = silhouette == AvatarSilhouette.styleA
-        ? _buildStyleAPath()
-        : _buildStyleBPath();
+    // 2. Background accessory (vinyl halo / EQ bars / sparkles)
+    _drawBackgroundAccessory(canvas, effectiveColors);
+
+    // 3. Build the bust silhouette path (head, hair, neck, shoulders)
+    final Path silhouettePath = switch (silhouette) {
+      AvatarSilhouette.styleA => _buildStyleAPath(),
+      AvatarSilhouette.styleB => _buildStyleBPath(),
+      AvatarSilhouette.styleC => _buildStyleCPath(),
+      AvatarSilhouette.styleD => _buildStyleDPath(),
+      AvatarSilhouette.styleE => _buildStyleEPath(),
+      AvatarSilhouette.styleF => _buildStyleFPath(),
+    };
 
     // Draw the silhouette (fully transparent background, no rect behind)
     canvas.drawPath(silhouettePath, silhouettePaint);
 
-    // 3. Draw headphones if enabled
+    // 4. Draw headphones if enabled
     if (showHeadphones) {
       _drawHeadphones(canvas);
+    }
+
+    // 5. Foreground accessory (sunglasses)
+    if (accessory == AvatarAccessory.shades) {
+      _drawShades(canvas);
     }
 
     canvas.restore();
@@ -274,6 +400,199 @@ class MusicAvatarPainter extends CustomPainter {
       ..close();
 
     return Path.combine(PathOperation.union, torsoPath, hairPath);
+  }
+
+
+  Path _torsoPath() {
+    return Path()
+      ..moveTo(22, 200)
+      ..cubicTo(26, 170, 54, 146, 76, 138)
+      ..lineTo(78, 116)
+      ..lineTo(122, 116)
+      ..lineTo(124, 138)
+      ..cubicTo(146, 146, 174, 170, 178, 200)
+      ..close();
+  }
+
+  Path _headPath() {
+    return Path()
+      ..moveTo(100, 136)
+      ..cubicTo(82, 136, 68, 122, 66, 100)
+      ..cubicTo(64, 64, 80, 42, 100, 42)
+      ..cubicTo(120, 42, 136, 64, 134, 100)
+      ..cubicTo(132, 122, 118, 136, 100, 136)
+      ..close();
+  }
+
+  /// Style C: flat cap with a forward brim over the head.
+  Path _buildStyleCPath() {
+    final capPath = Path()
+      ..moveTo(58, 74)
+      ..cubicTo(60, 44, 78, 30, 100, 30)
+      ..cubicTo(122, 30, 140, 44, 142, 74)
+      ..lineTo(158, 82)
+      ..cubicTo(160, 88, 154, 92, 146, 90)
+      ..lineTo(54, 90)
+      ..cubicTo(46, 92, 42, 84, 50, 79)
+      ..close();
+    return Path.combine(
+      PathOperation.union,
+      Path.combine(PathOperation.union, _torsoPath(), _headPath()),
+      capPath,
+    );
+  }
+
+  /// Style D: top bun.
+  Path _buildStyleDPath() {
+    final bunPath = Path()
+      ..addOval(Rect.fromCircle(center: const Offset(100, 30), radius: 17));
+    return Path.combine(
+      PathOperation.union,
+      Path.combine(PathOperation.union, _torsoPath(), _headPath()),
+      bunPath,
+    );
+  }
+
+  /// Style E: spiky crown.
+  Path _buildStyleEPath() {
+    final spikes = Path()
+      ..moveTo(64, 92)
+      ..lineTo(58, 52)
+      ..lineTo(76, 66)
+      ..lineTo(80, 34)
+      ..lineTo(94, 58)
+      ..lineTo(106, 30)
+      ..lineTo(114, 58)
+      ..lineTo(130, 38)
+      ..lineTo(130, 66)
+      ..lineTo(144, 54)
+      ..lineTo(136, 92)
+      ..cubicTo(124, 76, 76, 76, 64, 92)
+      ..close();
+    return Path.combine(
+      PathOperation.union,
+      Path.combine(PathOperation.union, _torsoPath(), _headPath()),
+      spikes,
+    );
+  }
+
+  /// Style F: long straight hair to the shoulders.
+  Path _buildStyleFPath() {
+    final hairPath = Path()
+      ..moveTo(100, 136)
+      ..cubicTo(84, 136, 74, 126, 72, 108)
+      ..lineTo(58, 168)
+      ..cubicTo(56, 178, 64, 182, 72, 178)
+      ..lineTo(80, 150)
+      ..lineTo(120, 150)
+      ..lineTo(128, 178)
+      ..cubicTo(136, 182, 144, 178, 142, 168)
+      ..lineTo(128, 108)
+      ..cubicTo(126, 126, 116, 136, 100, 136)
+      ..close();
+    final crownPath = Path()
+      ..moveTo(62, 104)
+      ..cubicTo(58, 58, 76, 34, 100, 34)
+      ..cubicTo(124, 34, 142, 58, 138, 104)
+      ..cubicTo(128, 78, 72, 78, 62, 104)
+      ..close();
+    return Path.combine(
+      PathOperation.union,
+      Path.combine(
+        PathOperation.union,
+        Path.combine(PathOperation.union, _torsoPath(), _headPath()),
+        hairPath,
+      ),
+      crownPath,
+    );
+  }
+
+  void _drawBackgroundAccessory(Canvas canvas, List<Color> colors) {
+    switch (accessory) {
+      case AvatarAccessory.vinyl:
+        final discPaint = Paint()
+          ..color = const Color(0xFF111827).withValues(alpha: 0.92)
+          ..style = PaintingStyle.fill;
+        canvas.drawCircle(const Offset(100, 92), 74, discPaint);
+        final groovePaint = Paint()
+          ..color = Colors.white.withValues(alpha: 0.16)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6;
+        for (final r in [62.0, 52.0, 42.0]) {
+          canvas.drawCircle(const Offset(100, 92), r, groovePaint);
+        }
+        final labelPaint = Paint()..color = colors.last;
+        canvas.drawCircle(const Offset(100, 92), 17, labelPaint);
+      case AvatarAccessory.eqBars:
+        const heights = [34.0, 58.0, 82.0, 64.0, 92.0, 52.0, 38.0];
+        for (var i = 0; i < heights.length; i++) {
+          final x = 24.0 + i * 25.0;
+          final barPaint = Paint()
+            ..color = colors.first.withValues(alpha: 0.34)
+            ..style = PaintingStyle.fill;
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(
+              Rect.fromLTWH(x, 178 - heights[i], 13, heights[i]),
+              const Radius.circular(6),
+            ),
+            barPaint,
+          );
+        }
+      case AvatarAccessory.sparkles:
+        final starPaint = Paint()
+          ..color = Colors.white.withValues(alpha: 0.92)
+          ..style = PaintingStyle.fill;
+        for (final (cx, cy, r) in [
+          (34.0, 52.0, 9.0),
+          (166.0, 44.0, 11.0),
+          (158.0, 122.0, 7.0),
+          (40.0, 128.0, 6.0),
+        ]) {
+          final star = Path()
+            ..moveTo(cx, cy - r)
+            ..quadraticBezierTo(cx, cy, cx + r, cy)
+            ..quadraticBezierTo(cx, cy, cx, cy + r)
+            ..quadraticBezierTo(cx, cy, cx - r, cy)
+            ..quadraticBezierTo(cx, cy, cx, cy - r)
+            ..close();
+          canvas.drawPath(star, starPaint);
+        }
+      case AvatarAccessory.none:
+      case AvatarAccessory.shades:
+        break;
+    }
+  }
+
+  void _drawShades(Canvas canvas) {
+    final lensPaint = Paint()
+      ..color = const Color(0xFF0B0F19)
+      ..style = PaintingStyle.fill;
+    final shinePaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.55)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.4
+      ..strokeCap = StrokeCap.round;
+    for (final cx in [82.0, 118.0]) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(center: Offset(cx, 94), width: 34, height: 22),
+          const Radius.circular(9),
+        ),
+        lensPaint,
+      );
+      canvas.drawLine(
+        Offset(cx - 9, 100),
+        Offset(cx + 3, 88),
+        shinePaint,
+      );
+    }
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: const Offset(100, 90), width: 14, height: 5),
+        const Radius.circular(2.5),
+      ),
+      lensPaint,
+    );
   }
 
   /// Draws modern, clean studio headphones (arc band + ear cups).
@@ -358,7 +677,8 @@ class MusicAvatarPainter extends CustomPainter {
     return oldDelegate.silhouette != silhouette ||
         oldDelegate.gradientColors != gradientColors ||
         oldDelegate.showHeadphones != showHeadphones ||
-        oldDelegate.headphonesColor != headphonesColor;
+        oldDelegate.headphonesColor != headphonesColor ||
+        oldDelegate.accessory != accessory;
   }
 }
 
@@ -368,6 +688,7 @@ class MusicAvatar extends StatelessWidget {
   final List<Color> gradientColors;
   final bool showHeadphones;
   final Color? headphonesColor;
+  final AvatarAccessory accessory;
   final double size;
 
   const MusicAvatar({
@@ -376,6 +697,7 @@ class MusicAvatar extends StatelessWidget {
     required this.gradientColors,
     this.showHeadphones = true,
     this.headphonesColor,
+    this.accessory = AvatarAccessory.none,
     this.size = 60,
   });
 
@@ -392,6 +714,7 @@ class MusicAvatar extends StatelessWidget {
       gradientColors: config.gradientColors,
       showHeadphones: config.showHeadphones,
       headphonesColor: headphonesColor,
+      accessory: config.accessory,
       size: size,
     );
   }
@@ -405,6 +728,7 @@ class MusicAvatar extends StatelessWidget {
         gradientColors: gradientColors,
         showHeadphones: showHeadphones,
         headphonesColor: headphonesColor,
+        accessory: accessory,
       ),
     );
   }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/constants/app_typography.dart';
+import 'premium_pill.dart';
 import '../main.dart';
 import '../models/storage_insights.dart';
 import '../online/models/online_search_result.dart';
@@ -431,30 +432,15 @@ class _DownloadOptionsSheetState extends State<DownloadOptionsSheet> {
 
   Widget _buildFormatChip(String format, String label, bool isDark) {
     final isSelected = _selectedFormat == format;
-    return ChoiceChip(
-      label: Text(label),
+    return PremiumPill(
+      label: label,
       selected: isSelected,
-      onSelected: (selected) {
-        if (selected) setState(() => _selectedFormat = format);
-      },
-      selectedColor: widget.accentColor.withValues(alpha: 0.25),
-      backgroundColor: isDark
-          ? Colors.white.withValues(alpha: 0.06)
-          : Colors.black.withValues(alpha: 0.05),
-      labelStyle: TextStyle(
-        fontFamily: AppTypography.uiFont,
-        fontSize: 12,
-        fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-        color: isSelected
-            ? (isDark ? Colors.white : widget.accentColor)
-            : (isDark ? Colors.white70 : Colors.black87),
-      ),
-      side: BorderSide(
-        color: isSelected
-            ? widget.accentColor
-            : (isDark ? Colors.white12 : Colors.black12),
-      ),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      isDark: isDark,
+      accentColor: widget.accentColor,
+      showCheck: true,
+      height: 38,
+      fontSize: 12,
+      onTap: () => setState(() => _selectedFormat = format),
     );
   }
 
@@ -471,19 +457,11 @@ class _DownloadOptionsSheetState extends State<DownloadOptionsSheet> {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
           padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
-          decoration: BoxDecoration(
-            color: isSelected
-                ? widget.accentColor.withValues(alpha: 0.20)
-                : (isDark
-                    ? Colors.white.withValues(alpha: 0.05)
-                    : Colors.black.withValues(alpha: 0.04)),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: isSelected
-                  ? widget.accentColor
-                  : (isDark ? Colors.white12 : Colors.black12),
-              width: isSelected ? 1.5 : 1.0,
-            ),
+          decoration: PremiumPill.decoration(
+            selected: isSelected,
+            isDark: isDark,
+            accentColor: widget.accentColor,
+            radius: 16,
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -494,8 +472,7 @@ class _DownloadOptionsSheetState extends State<DownloadOptionsSheet> {
                   fontFamily: AppTypography.uiFont,
                   fontSize: 13,
                   fontWeight: FontWeight.bold,
-                  color: isSelected
-                      ? (isDark ? Colors.white : widget.accentColor)
+                  color: isSelected ? Colors.white
                       : (isDark ? Colors.white70 : Colors.black87),
                 ),
               ),
@@ -505,8 +482,7 @@ class _DownloadOptionsSheetState extends State<DownloadOptionsSheet> {
                 style: TextStyle(
                   fontFamily: AppTypography.uiFont,
                   fontSize: 10,
-                  color: isSelected
-                      ? (isDark ? Colors.white70 : widget.accentColor)
+                  color: isSelected ? Colors.white70
                       : (isDark ? Colors.white38 : Colors.black45),
                 ),
               ),

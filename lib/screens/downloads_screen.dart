@@ -14,6 +14,7 @@ import '../services/audio_player_service.dart';
 import '../services/download/download_models.dart';
 import '../services/download/download_service.dart';
 import '../widgets/download_options_sheet.dart';
+import '../widgets/premium_pill.dart';
 
 /// Top Header Icon Screen: Dedicated "Download History, Visuals, Analytics & Records" screen.
 class DownloadsScreen extends StatefulWidget {
@@ -472,17 +473,22 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                 final isSelected = _filterStatus == status;
                 return Padding(
                   padding: const EdgeInsets.only(right: 8),
-                  child: FilterChip(
-                    label: Text(status),
+                  child: PremiumPill(
+                    label: status,
                     selected: isSelected,
-                    selectedColor: accentColor.withValues(alpha: 0.25),
-                    checkmarkColor: accentColor,
-                    labelStyle: TextStyle(
-                      fontSize: 11,
-                      fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                      color: isSelected ? accentColor : (isDark ? Colors.white70 : Colors.black87),
-                    ),
-                    onSelected: (_) => setState(() => _filterStatus = status),
+                    isDark: isDark,
+                    accentColor: accentColor,
+                    showCheck: true,
+                    height: 36,
+                    fontSize: 12,
+                    icon: status == 'Completed'
+                        ? Icons.check_circle_rounded
+                        : status == 'Failed'
+                            ? Icons.error_outline_rounded
+                            : status == 'In Progress'
+                                ? Icons.downloading_rounded
+                                : Icons.all_inclusive_rounded,
+                    onTap: () => setState(() => _filterStatus = status),
                   ),
                 );
               }).toList(),

@@ -18,6 +18,7 @@ import '../widgets/add_to_playlist_dialog.dart';
 import '../widgets/edit_metadata_dialog.dart';
 import '../widgets/storage_insights_sheet.dart';
 import '../widgets/track_artwork.dart';
+import '../widgets/premium_pill.dart';
 import '../services/library_intelligence_service.dart';
 import '../services/download/download_models.dart';
 import '../services/download/download_service.dart';
@@ -759,28 +760,20 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
               Container(
                 width: 40,
                 height: 40,
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? const Color(0xFF0B1730).withValues(alpha: 0.20)
-                      : Colors.white.withValues(alpha: 0.95),
-                  borderRadius: BorderRadius.circular(AppRadius.md),
-                  border: Border.all(
-                    color: isDark
-                        ? accentColor.withValues(alpha: 0.35)
-                        : const Color(0xFFCBD5E1),
-                    width: 1.0,
-                  ),
+                decoration: PremiumPill.decoration(
+                  selected: false,
+                  isDark: isDark,
+                  accentColor: accentColor,
+                  radius: AppRadius.md,
                 ),
                 child: PopupMenuButton<LibrarySort>(
                   icon: Icon(Icons.sort_rounded, color: accentColor, size: 20),
-                  color: isDark ? const Color(0xFF0D1527) : Colors.white,
+                  color: isDark ? const Color(0xFF171233) : Colors.white,
                   padding: EdgeInsets.zero,
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(18),
                     side: BorderSide(
-                      color: isDark
-                          ? Colors.white.withValues(alpha: 0.12)
-                          : const Color(0xFFCBD5E1),
+                      color: accentColor.withValues(alpha: 0.30),
                     ),
                   ),
                   onSelected: (sort) => setState(() => _sortMode = sort),
@@ -791,16 +784,12 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
                     final isSortActive = _sortMode == s;
                     return PopupMenuItem(
                       value: s,
-                      child: Text(
-                        label,
-                        style: TextStyle(
-                          color: isSortActive
-                              ? accentColor
-                              : (isDark ? Colors.white : const Color(0xFF0F172A)),
-                          fontFamily: AppTypography.uiFont,
-                          fontWeight:
-                              isSortActive ? FontWeight.w700 : FontWeight.w500,
-                        ),
+                      child: PremiumMenuRow(
+                        label: label,
+                        selected: isSortActive,
+                        isDark: isDark,
+                        accentColor: accentColor,
+                        icon: Icons.sort_rounded,
                       ),
                     );
                   }).toList(),
@@ -810,51 +799,34 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
           ),
           const SizedBox(height: 8),
           SizedBox(
-            height: 32,
+            height: 42,
             child: ListView.builder(
               scrollDirection: Axis.horizontal,
               physics: const BouncingScrollPhysics(),
               cacheExtent: 800,
+              clipBehavior: Clip.none,
               itemCount: _filters.length,
               itemBuilder: (context, index) {
                 final filter = _filters[index];
                 final isActive = _activeFilter == filter;
                 return Padding(
-                  padding: const EdgeInsets.only(right: 6.0),
-                  child: ChoiceChip(
-                    label: Text(
-                      filter,
-                      style: TextStyle(
-                        fontFamily: AppTypography.uiFont,
-                        fontWeight: isActive ? FontWeight.w700 : FontWeight.w600,
-                        fontSize: 12,
-                        color: isActive
-                            ? (isDark ? Colors.white : accentColor)
-                            : (isDark ? Colors.white70 : const Color(0xFF334155)),
-                      ),
-                    ),
+                  padding: const EdgeInsets.only(right: 8),
+                  child: PremiumPill(
+                    label: filter,
                     selected: isActive,
-                    onSelected: (selected) =>
-                        setState(() => _activeFilter = filter),
-                    selectedColor: isDark
-                        ? accentColor.withValues(alpha: 0.22)
-                        : accentColor.withValues(alpha: 0.15),
-                    backgroundColor: isDark
-                        ? Colors.white.withValues(alpha: 0.06)
-                        : const Color(0xFFE2E8F0),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(AppRadius.full),
-                      side: BorderSide(
-                        color: isActive
-                            ? accentColor
-                            : (isDark
-                                ? Colors.white.withValues(alpha: 0.12)
-                                : const Color(0xFFCBD5E1)),
-                        width: 1.0,
-                      ),
-                    ),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
+                    isDark: isDark,
+                    accentColor: accentColor,
+                    showCheck: true,
+                    height: 36,
+                    fontSize: 12,
+                    icon: filter == 'Favorites'
+                        ? Icons.favorite_rounded
+                        : filter == 'Downloaded'
+                            ? Icons.download_done_rounded
+                            : filter == 'Unplayed'
+                                ? Icons.play_circle_outline_rounded
+                                : Icons.all_inclusive_rounded,
+                    onTap: () => setState(() => _activeFilter = filter),
                   ),
                 );
               },

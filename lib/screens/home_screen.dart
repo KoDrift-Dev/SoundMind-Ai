@@ -22,6 +22,7 @@ import '../services/audio_scanner_service.dart';
 import '../services/notification_service.dart';
 import '../services/user_preferences_service.dart';
 import '../widgets/track_artwork.dart';
+import '../widgets/premium_pill.dart';
 import '../online/models/online_search_result.dart';
 import '../services/youtube_service.dart';
 import '../services/online_playback_helper.dart';
@@ -3923,51 +3924,25 @@ class _OnlineView extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         SizedBox(
-          height: 38,
+          height: 44,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             physics: const BouncingScrollPhysics(),
             cacheExtent: 420,
+            clipBehavior: Clip.none,
             padding: const EdgeInsets.symmetric(horizontal: 20),
             itemCount: availableSinglesGenres.length,
             separatorBuilder: (_, __) => const SizedBox(width: 8),
             itemBuilder: (context, i) {
               final genre = availableSinglesGenres[i];
               final isSelected = genre == selectedSinglesGenre;
-              return GestureDetector(
+              return PremiumPill(
+                label: genre,
+                selected: isSelected,
+                isDark: isDark,
+                accentColor: onlineAccent,
+                showCheck: true,
                 onTap: () => onSelectSinglesGenre(genre),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: isSelected
-                        ? onlineAccent
-                        : (isDark
-                            ? Colors.white.withValues(alpha: 0.06)
-                            : Colors.white.withValues(alpha: 0.8)),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: isSelected
-                          ? onlineAccent
-                          : (isDark
-                              ? Colors.white.withValues(alpha: 0.08)
-                              : Colors.black.withValues(alpha: 0.06)),
-                    ),
-                  ),
-                  child: Text(
-                    genre,
-                    style: TextStyle(
-                      fontFamily: AppTypography.uiFont,
-                      fontSize: 13,
-                      fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                      color: isSelected
-                          ? Colors.white
-                          : (isDark
-                              ? Colors.white.withValues(alpha: 0.6)
-                              : const Color(0xFF64748B)),
-                    ),
-                  ),
-                ),
               );
             },
           ),
@@ -7742,20 +7717,11 @@ class _StatChip extends StatelessWidget {
         Container(
           width: 42,
           height: 42,
-          decoration: BoxDecoration(
-            color: iconColor.withValues(alpha: isDark ? 0.18 : 0.10),
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: iconColor.withValues(alpha: isDark ? 0.38 : 0.24),
-              width: 1.2,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: iconColor.withValues(alpha: isDark ? 0.18 : 0.08),
-                blurRadius: 8,
-                offset: const Offset(0, 2),
-              ),
-            ],
+          decoration: PremiumPill.decoration(
+            selected: false,
+            isDark: isDark,
+            accentColor: iconColor,
+            radius: 999,
           ),
           child: Center(
             child: AnimatedHomeIcon(icon, color: iconColor, size: 19),

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../core/constants/app_colors.dart';
 import '../core/constants/app_typography.dart';
+import 'premium_pill.dart';
 import '../services/equalizer_service.dart';
 import 'equalizer_visualizer.dart';
 
@@ -373,66 +374,20 @@ class _EqualizerContentState extends State<EqualizerContent> {
           final preset = presets[index];
           final isSelected = _eq.currentPreset == preset;
 
-          final Color itemBg = isSelected
-              ? widget.accentColor.withValues(alpha: isDark ? 0.25 : 0.16)
-              : (isDark ? const Color(0xFF131A29) : const Color(0xFFF1F5F9));
-
-          final Color itemBorder = isSelected
-              ? widget.accentColor
-              : (isDark ? Colors.white.withValues(alpha: 0.08) : const Color(0xFFE2E8F0));
-
-          final Color itemText = isSelected
-              ? (isDark ? Colors.white : widget.accentColor)
-              : (_eq.isEnabled
-                  ? (isDark ? Colors.white70 : const Color(0xFF334155))
-                  : (isDark ? Colors.white24 : const Color(0xFFCBD5E1)));
-
-          return GestureDetector(
-            onTap: _eq.isEnabled ? () => _eq.setPreset(preset) : null,
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              decoration: BoxDecoration(
-                color: itemBg,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: itemBorder,
-                  width: isSelected ? 1.5 : 1.0,
-                ),
-                boxShadow: isSelected
-                    ? [
-                        BoxShadow(
-                          color: widget.accentColor.withValues(alpha: isDark ? 0.35 : 0.18),
-                          blurRadius: 10,
-                          offset: const Offset(0, 2),
-                        ),
-                      ]
-                    : null,
-              ),
-              child: Center(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (preset == EqualizerPreset.custom) ...[
-                      Icon(
-                        Icons.tune_rounded,
-                        size: 13,
-                        color: itemText,
-                      ),
-                      const SizedBox(width: 5),
-                    ],
-                    Text(
-                      preset.label,
-                      style: TextStyle(
-                        color: itemText,
-                        fontSize: 12,
-                        fontFamily: AppTypography.bodyFont,
-                        fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+          return Opacity(
+            opacity: _eq.isEnabled ? 1 : 0.45,
+            child: PremiumPill(
+              label: preset.label,
+              selected: isSelected,
+              isDark: isDark,
+              accentColor: widget.accentColor,
+              icon: preset == EqualizerPreset.custom
+                  ? Icons.tune_rounded
+                  : null,
+              showCheck: preset != EqualizerPreset.custom,
+              height: 38,
+              fontSize: 12,
+              onTap: _eq.isEnabled ? () => _eq.setPreset(preset) : null,
             ),
           );
         },

@@ -160,21 +160,54 @@ abstract final class SoundMindTheme {
         size: 24,
       ),
 
-      // Chip
+      // Chip — deep-glass pill fallback for any chip not yet on
+      // PremiumPill; selected state is a rich accent, never flat grey.
       chipTheme: ChipThemeData(
-        backgroundColor: glassBackground(isDark),
+        backgroundColor: isDark
+            ? const Color(0xFF171233)
+            : const Color(0xFFF1EEFC),
         selectedColor: acc,
+        secondarySelectedColor: acc,
         checkmarkColor: Colors.white,
-        side: BorderSide(color: glassBorder(isDark), width: 1),
+        side: BorderSide(
+          color: const Color(0xFFA78BFA).withValues(alpha: 0.28),
+          width: 1,
+        ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppRadius.full),
         ),
         labelStyle: TextStyle(
           fontFamily: AppTypography.uiFont,
           fontSize: AppTypography.labelL,
+          fontWeight: FontWeight.w700,
           color: fg,
         ),
+        secondaryLabelStyle: const TextStyle(
+          fontFamily: AppTypography.uiFont,
+          fontSize: AppTypography.labelL,
+          fontWeight: FontWeight.w800,
+          color: Colors.white,
+        ),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        elevation: 0,
+        pressElevation: 0,
+      ),
+
+      // Popup menus (sort / filter) — deep violet glass panel
+      popupMenuTheme: PopupMenuThemeData(
+        color: isDark ? const Color(0xFF171233) : Colors.white,
+        elevation: 10,
+        shadowColor: acc.withValues(alpha: 0.35),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: acc.withValues(alpha: 0.30)),
+        ),
+        textStyle: TextStyle(
+          fontFamily: AppTypography.uiFont,
+          fontSize: 13.5,
+          fontWeight: FontWeight.w600,
+          color: fg,
+        ),
       ),
 
       // Switch

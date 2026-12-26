@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../core/constants/app_typography.dart';
 import '../core/theme/online_theme.dart';
+import 'premium_pill.dart';
 import '../screens/search_screen.dart' show kBrowseGenres;
 
 /// A reusable 3-column grid for picking genres, shared between
@@ -89,10 +90,6 @@ class GenreSelectorGrid extends StatelessWidget {
     final accent = accentColor ?? OnlineTheme.accent(isDark);
     final genres = eligibleGenres;
 
-    final cardBg = isDark ? const Color(0xFF141A28) : Colors.white;
-    final borderUnselected = isDark
-        ? Colors.white.withValues(alpha: 0.08)
-        : Colors.black.withValues(alpha: 0.07);
 
     return GridView.builder(
       padding: padding ?? const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
@@ -118,28 +115,11 @@ class GenreSelectorGrid extends StatelessWidget {
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
             curve: Curves.easeOutCubic,
-            decoration: BoxDecoration(
-              color: isSelected ? accent : cardBg,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(
-                color: isSelected ? accent : borderUnselected,
-                width: isSelected ? 2.0 : 1.0,
-              ),
-              boxShadow: isSelected
-                  ? [
-                      BoxShadow(
-                        color: accent.withValues(alpha: isDark ? 0.38 : 0.25),
-                        blurRadius: 14,
-                        offset: const Offset(0, 5),
-                      ),
-                    ]
-                  : [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: isDark ? 0.20 : 0.04),
-                        blurRadius: 8,
-                        offset: const Offset(0, 3),
-                      ),
-                    ],
+            decoration: PremiumPill.decoration(
+              selected: isSelected,
+              isDark: isDark,
+              accentColor: accent,
+              radius: 20,
             ),
             child: Stack(
               children: [

@@ -17,6 +17,7 @@ import '../repositories/audio_repository.dart';
 import '../services/audio_library_service.dart';
 import '../services/taste_profile_service.dart';
 import '../widgets/track_artwork.dart';
+import '../widgets/premium_pill.dart';
 import '../online/models/online_search_result.dart';
 import '../services/youtube_service.dart';
 import '../services/online_playback_helper.dart';
@@ -1520,33 +1521,14 @@ class _SearchScreenState extends State<SearchScreen>
             separatorBuilder: (_, __) => const SizedBox(width: 8),
             itemBuilder: (context, i) {
               final selected = _activeOnlineCategory == categories[i];
-              return GestureDetector(
-                onTap: () => setState(() => _activeOnlineCategory = categories[i]),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: selected
-                        ? onlineAccent
-                        : (isDark
-                            ? Colors.white.withValues(alpha: 0.07)
-                            : Colors.white.withValues(alpha: 0.8)),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                        color: selected
-                            ? onlineAccent
-                            : _SC.border(isDark)),
-                  ),
-                  child: Text(
-                    categories[i],
-                    style: TextStyle(
-                      fontFamily: AppTypography.uiFont,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: selected ? Colors.white : _SC.secondary(isDark),
-                    ),
-                  ),
-                ),
+              return PremiumPill(
+                label: categories[i],
+                selected: selected,
+                isDark: isDark,
+                accentColor: onlineAccent,
+                showCheck: true,
+                onTap: () =>
+                    setState(() => _activeOnlineCategory = categories[i]),
               );
             },
           ),
@@ -1612,10 +1594,14 @@ class _SearchScreenState extends State<SearchScreen>
             itemBuilder: (context, i) {
               final genre = _browseGenres[i];
               final selected = _selectedGenre == genre;
-              return GestureDetector(
+              return PremiumPill(
+                label: genre,
+                selected: selected,
+                isDark: isDark,
+                accentColor: onlineAccent,
+                showCheck: true,
                 onTap: () {
                   if (_selectedGenre == genre) return;
-                  HapticFeedback.selectionClick();
                   setState(() {
                     _selectedGenre = genre;
                     _browseResults = [];
@@ -1624,33 +1610,6 @@ class _SearchScreenState extends State<SearchScreen>
                   });
                   _loadBrowseFeed(genre);
                 },
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: selected
-                        ? onlineAccent
-                        : (isDark
-                            ? Colors.white.withValues(alpha: 0.07)
-                            : Colors.white.withValues(alpha: 0.8)),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: selected
-                          ? onlineAccent
-                          : _SC.border(isDark),
-                    ),
-                  ),
-                  child: Text(
-                    genre,
-                    style: TextStyle(
-                      fontFamily: AppTypography.uiFont,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: selected ? Colors.white : _SC.secondary(isDark),
-                    ),
-                  ),
-                ),
               );
             },
           ),
@@ -1995,9 +1954,14 @@ class _SearchScreenState extends State<SearchScreen>
             spacing: 8,
             runSpacing: 10,
             children: popularSuggestions.map((s) {
-              return GestureDetector(
+              return PremiumPill(
+                label: s,
+                selected: false,
+                isDark: isDark,
+                accentColor: onlineAccent,
+                icon: Icons.search_rounded,
+                height: 36,
                 onTap: () {
-                  HapticFeedback.selectionClick();
                   _controller.text = s;
                   _controller.selection = TextSelection.fromPosition(
                       TextPosition(offset: s.length));
@@ -2005,35 +1969,6 @@ class _SearchScreenState extends State<SearchScreen>
                   _commitToHistory(s);
                   _searchFocusNode.unfocus();
                 },
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.06)
-                        : Colors.white.withValues(alpha: 0.85),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: onlineAccent.withValues(alpha: isDark ? 0.25 : 0.2),
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.search_rounded, size: 14, color: onlineAccent),
-                      const SizedBox(width: 6),
-                      Text(
-                        s,
-                        style: TextStyle(
-                          fontFamily: AppTypography.uiFont,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: _SC.primary(isDark),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
               );
             }).toList(),
           ),
@@ -2060,36 +1995,14 @@ class _SearchScreenState extends State<SearchScreen>
     }.toList();
 
     Widget chip(String term, IconData icon) {
-      return GestureDetector(
+      return PremiumPill(
+        label: term,
+        selected: false,
+        isDark: isDark,
+        accentColor: widget.accentColor,
+        icon: icon,
+        height: 36,
         onTap: () => _handleChipTap(term),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          decoration: BoxDecoration(
-            color: isDark
-                ? Colors.white.withValues(alpha: 0.06)
-                : Colors.white.withValues(alpha: 0.85),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: widget.accentColor.withValues(alpha: 0.25),
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 14, color: widget.accentColor),
-              const SizedBox(width: 6),
-              Text(
-                term,
-                style: TextStyle(
-                  fontFamily: AppTypography.uiFont,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: _SC.primary(isDark),
-                ),
-              ),
-            ],
-          ),
-        ),
       );
     }
 
@@ -2221,49 +2134,22 @@ class _SearchScreenState extends State<SearchScreen>
                     if (_activeFilterTag != null) ...[
                       const SizedBox(width: 8),
                       Flexible(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: widget.accentColor.withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(
-                              color: widget.accentColor.withValues(alpha: 0.4),
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  _activeFilterTag!,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontFamily: AppTypography.uiFont,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                    color: widget.accentColor,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              GestureDetector(
-                                onTap: () {
-                                  HapticFeedback.lightImpact();
-                                  setState(() {
-                                    _activeFilterTag = null;
-                                    _suggestedCount = 10;
-                                  });
-                                },
-                                child: Icon(
-                                  Icons.close_rounded,
-                                  size: 14,
-                                  color: widget.accentColor,
-                                ),
-                              ),
-                            ],
-                          ),
+                        child: PremiumPill(
+                          label: _activeFilterTag!,
+                          selected: true,
+                          isDark: isDark,
+                          accentColor: widget.accentColor,
+                          icon: Icons.filter_list_rounded,
+                          height: 30,
+                          fontSize: 11,
+                          padding:
+                              const EdgeInsets.symmetric(horizontal: 10),
+                          onRemove: () {
+                            setState(() {
+                              _activeFilterTag = null;
+                              _suggestedCount = 10;
+                            });
+                          },
                         ),
                       ),
                     ],
@@ -2274,32 +2160,26 @@ class _SearchScreenState extends State<SearchScreen>
                 PopupMenuButton<String>(
                   icon: Container(
                     padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: _activeFilterTag != null
-                          ? widget.accentColor.withValues(alpha: 0.15)
-                          : (isDark
-                              ? Colors.white.withValues(alpha: 0.06)
-                              : Colors.black.withValues(alpha: 0.05)),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: _activeFilterTag != null
-                            ? widget.accentColor.withValues(alpha: 0.4)
-                            : _SC.border(isDark),
-                      ),
+                    decoration: PremiumPill.decoration(
+                      selected: _activeFilterTag != null,
+                      isDark: isDark,
+                      accentColor: widget.accentColor,
+                      radius: 12,
                     ),
                     child: Icon(
                       Icons.filter_list_rounded,
                       color: _activeFilterTag != null
-                          ? widget.accentColor
+                          ? Colors.white
                           : _SC.secondary(isDark),
                       size: 18,
                     ),
                   ),
-                  color: isDark ? const Color(0xFF131B2A) : Colors.white,
+                  color: isDark ? const Color(0xFF171233) : Colors.white,
                   elevation: 8,
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    side: BorderSide(color: _SC.border(isDark)),
+                    borderRadius: BorderRadius.circular(18),
+                    side: BorderSide(
+                        color: widget.accentColor.withValues(alpha: 0.30)),
                   ),
                   offset: const Offset(0, 38),
                   onSelected: (val) {
@@ -2314,64 +2194,29 @@ class _SearchScreenState extends State<SearchScreen>
                     });
                   },
                   itemBuilder: (context) {
-                    final textCol = _SC.primary(isDark);
                     return [
                       PopupMenuItem<String>(
                         value: '__ALL__',
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.all_inclusive_rounded,
-                              color: _activeFilterTag == null
-                                  ? widget.accentColor
-                                  : _SC.secondary(isDark),
-                              size: 18,
-                            ),
-                            const SizedBox(width: 10),
-                            Text(
-                              'All Tracks',
-                              style: TextStyle(
-                                color: _activeFilterTag == null
-                                    ? widget.accentColor
-                                    : textCol,
-                                fontFamily: AppTypography.uiFont,
-                                fontWeight: _activeFilterTag == null
-                                    ? FontWeight.w700
-                                    : FontWeight.w500,
-                              ),
-                            ),
-                          ],
+                        child: PremiumMenuRow(
+                          label: 'All Tracks',
+                          selected: _activeFilterTag == null,
+                          isDark: isDark,
+                          accentColor: widget.accentColor,
+                          icon: Icons.all_inclusive_rounded,
                         ),
                       ),
                       ...quickChips.map((chip) => PopupMenuItem<String>(
                             value: chip,
-                            child: Row(
-                              children: [
-                                Icon(
-                                  chip == 'Favorites'
-                                      ? Icons.favorite_rounded
-                                      : chip == 'Downloads'
-                                          ? Icons.download_done_rounded
-                                          : Icons.music_note_rounded,
-                                  color: _activeFilterTag == chip
-                                      ? widget.accentColor
-                                      : _SC.secondary(isDark),
-                                  size: 18,
-                                ),
-                                const SizedBox(width: 10),
-                                Text(
-                                  chip,
-                                  style: TextStyle(
-                                    color: _activeFilterTag == chip
-                                        ? widget.accentColor
-                                        : textCol,
-                                    fontFamily: AppTypography.uiFont,
-                                    fontWeight: _activeFilterTag == chip
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
-                                  ),
-                                ),
-                              ],
+                            child: PremiumMenuRow(
+                              label: chip,
+                              selected: _activeFilterTag == chip,
+                              isDark: isDark,
+                              accentColor: widget.accentColor,
+                              icon: chip == 'Favorites'
+                                  ? Icons.favorite_rounded
+                                  : chip == 'Downloads'
+                                      ? Icons.download_done_rounded
+                                      : Icons.music_note_rounded,
                             ),
                           )),
                     ];
@@ -2859,40 +2704,15 @@ class _HistoryChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    return PremiumPill(
+      label: term,
+      selected: false,
+      isDark: isDark,
+      accentColor: accentColor,
+      icon: Icons.history_rounded,
+      height: 38,
       onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.07)
-              : Colors.white.withValues(alpha: 0.85),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: accentColor.withValues(alpha: 0.25)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.history_rounded, size: 13, color: accentColor),
-            const SizedBox(width: 6),
-            Text(
-              term,
-              style: TextStyle(
-                fontFamily: AppTypography.uiFont,
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
-                color: _SC.primary(isDark),
-              ),
-            ),
-            const SizedBox(width: 6),
-            GestureDetector(
-              onTap: onRemove,
-              child: Icon(Icons.close_rounded,
-                  size: 13, color: _SC.secondary(isDark)),
-            ),
-          ],
-        ),
-      ),
+      onRemove: onRemove,
     );
   }
 }

@@ -6,6 +6,7 @@ import '../core/widgets/ambient_background.dart';
 import '../models/track.dart';
 import '../repositories/audio_repository.dart';
 import '../services/audio_player_service.dart';
+import '../widgets/premium_pill.dart';
 
 class HistoryStatsScreen extends StatefulWidget {
   final Color accentColor;
@@ -110,10 +111,15 @@ class _HistoryStatsScreenState extends State<HistoryStatsScreen> {
                                 runSpacing: 8,
                                 children: [
                                   for (final e in _topArtists)
-                                    Chip(
-                                      avatar: Icon(Icons.person_rounded,
-                                          size: 16, color: widget.accentColor),
-                                      label: Text('${e.key} · ${e.value}'),
+                                    PremiumPill(
+                                      label: e.key,
+                                      trailingLabel: '${e.value}',
+                                      selected: false,
+                                      isDark: isDark,
+                                      accentColor: widget.accentColor,
+                                      icon: Icons.person_rounded,
+                                      height: 36,
+                                      fontSize: 12,
                                     ),
                                 ],
                               ),
