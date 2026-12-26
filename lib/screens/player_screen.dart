@@ -389,8 +389,11 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
   bool get _isCurrentTrackOnline {
     final t = _currentTrack;
     if (t.isDownloaded) return false;
+    // Includes the `online:<id>` filePath that favoriting an online track
+    // writes (see Track.isOnlineTrack) — without it, tapping favorite made
+    // the download button vanish.
+    if (t.isOnlineTrack) return true;
     final path = t.filePath ?? '';
-    if (path.startsWith('http://') || path.startsWith('https://')) return true;
     if (path.isEmpty && t.title.isNotEmpty && t.title != 'Not Playing' && t.title != '<unknown>') return true;
     return false;
   }
