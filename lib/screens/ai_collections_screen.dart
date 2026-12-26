@@ -759,7 +759,9 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
                 dividerColor: Colors.transparent,
                 splashBorderRadius: BorderRadius.circular(22),
                 padding: EdgeInsets.zero,
-                labelPadding: const EdgeInsets.symmetric(horizontal: 16),
+                // 12 (was 16): next tab peeks in at the right edge so
+                // it is obvious the tab bar scrolls (user 26 Dec).
+                labelPadding: const EdgeInsets.symmetric(horizontal: 12),
                 tabAlignment: TabAlignment.start,
                 tabs: [
                   const Tab(text: 'Download'),

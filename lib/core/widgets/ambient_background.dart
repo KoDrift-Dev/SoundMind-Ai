@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
@@ -20,6 +21,7 @@ class AmbientBackground extends StatefulWidget {
     required this.isThemeOne,
     this.child,
     this.animate = true,
+    this.faintArtwork = false,
   });
 
   final bool isThemeOne;
@@ -29,6 +31,13 @@ class AmbientBackground extends StatefulWidget {
   /// tab-world layer): repainting full-screen gradients nobody can
   /// see was stealing raster budget from home scroll (26 Dec).
   final bool animate;
+
+  /// Library tab: the bg artwork carries its own headline text
+  /// ("Feel Every Beat...") which mixed with the Library text on
+  /// empty areas (user report 26 Dec). Blur + faint the artwork and
+  /// strengthen the veil there so foreground text stays clear.
+  /// Search keeps the full-strength artwork the user liked.
+  final bool faintArtwork;
 
   @override
   State<AmbientBackground> createState() => _AmbientBackgroundState();
@@ -91,16 +100,27 @@ class _AmbientBackgroundState extends State<AmbientBackground>
             ),
           ),
         ),
-        // Faint artwork, no blur filter (smooth-scroll safe).
+        // Faint artwork. Normally no blur filter (smooth-scroll
+        // safe); faintArtwork (Library) blurs it inside its own
+        // RepaintBoundary — the image is static, so the blur raster
+        // is cached and scroll never re-blurs.
         Positioned.fill(
-          child: Opacity(
-            opacity: isDark ? 0.16 : 0.10,
-            child: Image.asset(
-              isDark ? AppAssets.darkBg : AppAssets.lightBg,
-              fit: BoxFit.cover,
-              alignment: Alignment.center,
-              errorBuilder: (context, error, stackTrace) =>
-                  const SizedBox.shrink(),
+          child: AnimatedOpacity(
+            duration: const Duration(milliseconds: 350),
+            opacity: widget.faintArtwork
+                ? (isDark ? 0.05 : 0.035)
+                : (isDark ? 0.16 : 0.10),
+            child: RepaintBoundary(
+              child: widget.faintArtwork
+                  ? ImageFiltered(
+                      imageFilter: ui.ImageFilter.blur(
+                        sigmaX: 24,
+                        sigmaY: 24,
+                        tileMode: TileMode.clamp,
+                      ),
+                      child: _artwork(isDark),
+                    )
+                  : _artwork(isDark),
             ),
           ),
         ),
@@ -112,16 +132,28 @@ class _AmbientBackgroundState extends State<AmbientBackground>
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: isDark
-                    ? [
-                        const Color(0xFF0B0718).withValues(alpha: 0.25),
-                        Colors.transparent,
-                        const Color(0xFF07040F).withValues(alpha: 0.45),
-                      ]
-                    : [
-                        Colors.white.withValues(alpha: 0.20),
-                        Colors.transparent,
-                        const Color(0xFFEDE9FE).withValues(alpha: 0.35),
-                      ],
+                    ? widget.faintArtwork
+                        ? [
+                            const Color(0xFF0B0718).withValues(alpha: 0.55),
+                            const Color(0xFF0B0718).withValues(alpha: 0.38),
+                            const Color(0xFF07040F).withValues(alpha: 0.68),
+                          ]
+                        : [
+                            const Color(0xFF0B0718).withValues(alpha: 0.25),
+                            Colors.transparent,
+                            const Color(0xFF07040F).withValues(alpha: 0.45),
+                          ]
+                    : widget.faintArtwork
+                        ? [
+                            Colors.white.withValues(alpha: 0.55),
+                            Colors.white.withValues(alpha: 0.40),
+                            const Color(0xFFEDE9FE).withValues(alpha: 0.65),
+                          ]
+                        : [
+                            Colors.white.withValues(alpha: 0.20),
+                            Colors.transparent,
+                            const Color(0xFFEDE9FE).withValues(alpha: 0.35),
+                          ],
               ),
             ),
           ),
@@ -134,6 +166,13 @@ class _AmbientBackgroundState extends State<AmbientBackground>
     );
   }
 }
+
+Widget _artwork(bool isDark) => Image.asset(
+      isDark ? AppAssets.darkBg : AppAssets.lightBg,
+      fit: BoxFit.cover,
+      alignment: Alignment.center,
+      errorBuilder: (context, error, stackTrace) => const SizedBox.shrink(),
+    );
 
 class _MusicBgPainter extends CustomPainter {
   _MusicBgPainter({required this.t, required this.isDark});

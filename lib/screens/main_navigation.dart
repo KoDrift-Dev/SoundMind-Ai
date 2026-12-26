@@ -255,6 +255,8 @@ class MainNavigationState extends State<MainNavigation>
                 // Home paints its own opaque tab-world background over
                 // this; animating underneath only burns scroll raster.
                 animate: _currentIndex != AppNavigation.homeTab,
+                // Library: bg artwork text mixed with Library text.
+                faintArtwork: _currentIndex == AppNavigation.libraryTab,
               ),
             ),
 
