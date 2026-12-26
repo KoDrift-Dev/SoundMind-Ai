@@ -21,6 +21,7 @@ import '../services/library_backup_service.dart';
 import '../services/user_preferences_service.dart';
 import '../widgets/duplicate_review_sheet.dart';
 import '../widgets/genre_selector_grid.dart';
+import '../widgets/playback_settings_section.dart';
 import '../widgets/storage_insights_sheet.dart';
 import '../widgets/storage_folder_picker.dart';
 import '../widgets/avatar_picker_sheet.dart';
@@ -1365,6 +1366,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ],
                   );
                 },
+              ),
+
+              PlaybackSettingsSection(
+                accentColor: effectiveAccent,
+                isDark: isDark,
               ),
 
               // ── Downloads & Audio Quality ────────────────────────────

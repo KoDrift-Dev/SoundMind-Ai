@@ -21,6 +21,7 @@ import '../models/track.dart';
 import '../services/audio_player_service.dart';
 import '../services/download/online_download_helper.dart';
 import '../widgets/equalizer_sheet.dart';
+import '../widgets/lyrics_sheet.dart';
 import '../widgets/track_artwork.dart';
 import '../utils/duration_formatter.dart';
 import 'car_mode_screen.dart';
@@ -969,60 +970,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
 
   void _showLyricsSheet(Color accentColor) {
     _closeFlyoutsIfOpen();
-    final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    final Color sheetBg = isDark ? const Color(0xFF0F172A) : Colors.white;
-    final Color textColor = isDark ? Colors.white : Colors.black87;
-    final Color secondaryTextColor = isDark ? Colors.white60 : Colors.black54;
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: sheetBg,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.modalTop)),
-      ),
-      builder: (context) {
-        return SafeArea(
-          child: DraggableScrollableSheet(
-            initialChildSize: 0.55,
-            minChildSize: 0.3,
-            maxChildSize: 0.9,
-            expand: false,
-            builder: (context, scrollController) {
-              return SingleChildScrollView(
-                controller: scrollController,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 36),
-                  child: Column(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(18),
-                        decoration: BoxDecoration(
-                          color: accentColor.withValues(alpha: 0.12),
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(Icons.lyrics_outlined, size: 52, color: accentColor),
-                      ),
-                      const SizedBox(height: 20),
-                      Text(
-                        'No lyrics found',
-                        style: TextStyle(color: textColor, fontSize: 18, fontFamily: AppTypography.displayFont, fontWeight: FontWeight.bold),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        'SoundMind doesn\'t have lyrics for "${_currentTrack.title}" yet.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: secondaryTextColor, fontFamily: AppTypography.bodyFont),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-        );
-      },
-    );
+    LyricsSheet.show(context, track: _currentTrack, accentColor: accentColor);
   }
 
   // ───────────────────────── File actions ─────────────────────────

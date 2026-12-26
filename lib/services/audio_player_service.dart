@@ -2,6 +2,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
@@ -13,6 +15,8 @@ import 'youtube_service.dart';
 import 'local_stream_proxy.dart';
 import 'queue_mix.dart';
 import 'taste_profile_service.dart';
+import 'sponsorblock_service.dart';
+import 'user_preferences_service.dart';
 
 /// Supported Audio Boost levels, shown to the user as percentages.
 /// These NEVER touch `player.volume` (which must stay within 0.0-1.0).
@@ -113,6 +117,12 @@ class AudioPlayerService extends ChangeNotifier {
 
   bool _initialized = false;
 
+  // ── SponsorBlock + home widget ──
+  List<SponsorSegment> _sponsorSegments = const [];
+  String? _sponsorVideoId;
+  bool _sponsorSeekInFlight = false;
+  static const _widgetChannel = MethodChannel('soundmind/widget');
+
   // ── Taste learning: previous track + how much of it was heard ──
   Track? _tastePrevTrack;
   Duration _tasteLastPosition = Duration.zero;
@@ -151,6 +161,27 @@ class AudioPlayerService extends ChangeNotifier {
         }
       }
     });
+
+    // SponsorBlock: skip sponsor/self-promo/non-music segments on
+    // online tracks. Cheap in-memory check; never touches resolving.
+    player.positionStream.listen((pos) async {
+      if (_sponsorSegments.isEmpty || _sponsorSeekInFlight) return;
+      if (!UserPreferencesService.instance.sponsorBlockEnabled) return;
+      final segment = SponsorBlockService.segmentAt(_sponsorSegments, pos);
+      if (segment == null) return;
+      _sponsorSeekInFlight = true;
+      try {
+        debugPrint('SponsorBlock: skipping ${segment.category} '
+            '${segment.start.inSeconds}s-${segment.end.inSeconds}s');
+        await player.seek(segment.end);
+      } catch (_) {
+      } finally {
+        _sponsorSeekInFlight = false;
+      }
+    });
+
+    // Home-screen widget play/pause state.
+    player.playingStream.listen((_) => _updateHomeWidget());
 
     // Listen for playback events and decode errors to gracefully skip corrupted tracks
     player.playbackEventStream.listen(
@@ -201,6 +232,9 @@ class AudioPlayerService extends ChangeNotifier {
           AudioRepository.instance.recordPlayback(track.id!);
         }
 
+        // SponsorBlock segments + widget for the new track.
+        _onTrackExtras(track);
+
         // Persist active queue state
         _persistCurrentQueue();
         
@@ -213,6 +247,46 @@ class AudioPlayerService extends ChangeNotifier {
         }
       }
     });
+  }
+
+  void _onTrackExtras(Track track) {
+    _updateHomeWidget(track: track);
+    final videoId = track.onlineId;
+    if (videoId == null || videoId.isEmpty) {
+      _sponsorSegments = const [];
+      _sponsorVideoId = null;
+      return;
+    }
+    if (_sponsorVideoId == videoId) return;
+    _sponsorVideoId = videoId;
+    _sponsorSegments = const [];
+    SponsorBlockService.instance.segmentsFor(videoId).then((segments) {
+      // Ignore stale results if the track changed meanwhile.
+      if (_sponsorVideoId == videoId) _sponsorSegments = segments;
+    });
+  }
+
+  /// Apply the user's skip-silence preference to the player.
+  Future<void> applySkipSilencePreference() async {
+    try {
+      await player.setSkipSilenceEnabled(
+          UserPreferencesService.instance.skipSilenceEnabled);
+    } catch (e) {
+      debugPrint('AudioPlayerService: skip silence failed: $e');
+    }
+  }
+
+  Future<void> _updateHomeWidget({Track? track}) async {
+    try {
+      final t = track ?? currentTrack;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('sm_widget_title', t?.title ?? 'SoundMind');
+      await prefs.setString('sm_widget_artist', t?.artist ?? 'Tap to open');
+      await prefs.setBool('sm_widget_playing', player.playing);
+      await _widgetChannel.invokeMethod('updateWidget');
+    } catch (_) {
+      // Widget is best-effort; never disturb playback.
+    }
   }
 
   Future<void> _initAudioSession() async {

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'innertube_player.dart';
 
 /// Manages user settings, personalization (User Name), theme selection,
 /// and onboarding completion status across the application.
@@ -20,6 +21,9 @@ class UserPreferencesService extends ChangeNotifier {
   static const String _keyDefaultDownloadFormat = 'sm_default_download_format';
   static const String _keyAvatarType = 'sm_avatar_type';
   static const String _keyAvatarValue = 'sm_avatar_value';
+  static const String _keyStreamingQuality = 'sm_streaming_quality';
+  static const String _keySponsorBlock = 'sm_sponsorblock_enabled';
+  static const String _keySkipSilence = 'sm_skip_silence_enabled';
 
   SharedPreferences? _prefs;
 
@@ -33,6 +37,9 @@ class UserPreferencesService extends ChangeNotifier {
   String _customDownloadPath = '';
   String _defaultDownloadQuality = 'high'; // 'high' | 'medium' | 'low'
   String _defaultDownloadFormat = 'm4a'; // 'm4a' | 'mp3' | 'wav'
+  String _streamingQuality = 'auto'; // 'auto' | 'high' | 'medium' | 'low'
+  bool _sponsorBlockEnabled = true;
+  bool _skipSilenceEnabled = false;
   bool _isInitialized = false;
 
   String get userName => _userName;
@@ -49,6 +56,9 @@ class UserPreferencesService extends ChangeNotifier {
   String get defaultDownloadQuality => _defaultDownloadQuality;
   String get defaultDownloadFormat => _defaultDownloadFormat;
   bool get isInitialized => _isInitialized;
+  String get streamingQuality => _streamingQuality;
+  bool get sponsorBlockEnabled => _sponsorBlockEnabled;
+  bool get skipSilenceEnabled => _skipSilenceEnabled;
 
   /// Returns the list of genres the user selected during onboarding.
   List<String> getPreferredGenres() {
@@ -108,12 +118,35 @@ class UserPreferencesService extends ChangeNotifier {
           _prefs?.getString(_keyDefaultDownloadFormat) ?? 'm4a';
       _avatarType = _prefs?.getString(_keyAvatarType) ?? 'preset';
       _avatarValue = _prefs?.getString(_keyAvatarValue) ?? 'headphones';
+      _streamingQuality = _prefs?.getString(_keyStreamingQuality) ?? 'auto';
+      InnertubePlayer.streamingQuality = _streamingQuality;
+      _sponsorBlockEnabled = _prefs?.getBool(_keySponsorBlock) ?? true;
+      _skipSilenceEnabled = _prefs?.getBool(_keySkipSilence) ?? false;
       _isInitialized = true;
       notifyListeners();
     } catch (e) {
       debugPrint('UserPreferencesService init error: $e');
       _isInitialized = true;
     }
+  }
+
+  Future<void> setStreamingQuality(String quality) async {
+    _streamingQuality = quality;
+    InnertubePlayer.streamingQuality = quality;
+    notifyListeners();
+    await _prefs?.setString(_keyStreamingQuality, quality);
+  }
+
+  Future<void> setSponsorBlockEnabled(bool enabled) async {
+    _sponsorBlockEnabled = enabled;
+    notifyListeners();
+    await _prefs?.setBool(_keySponsorBlock, enabled);
+  }
+
+  Future<void> setSkipSilenceEnabled(bool enabled) async {
+    _skipSilenceEnabled = enabled;
+    notifyListeners();
+    await _prefs?.setBool(_keySkipSilence, enabled);
   }
 
   /// Sets and saves the default download quality ('high' | 'medium' | 'low').

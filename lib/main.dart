@@ -54,6 +54,7 @@ Future<void> main() async {
 
   try {
     await UserPreferencesService.instance.init();
+    await AudioPlayerService.instance.applySkipSilencePreference();
   } catch (e) {
     debugPrint('UserPreferencesService init error: $e');
   }

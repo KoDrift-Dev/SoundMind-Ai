@@ -68,6 +68,12 @@ class InnertubePlayer {
   InnertubePlayer._();
   static final InnertubePlayer instance = InnertubePlayer._();
 
+  /// User streaming-quality preference: 'auto' | 'high' | 'medium' | 'low'.
+  /// Set from UserPreferencesService. Only reorders format candidates;
+  /// resolve pacing/cooldown/probing are untouched, and every candidate
+  /// is still deep-probe verified before use.
+  static String streamingQuality = 'auto';
+
   static const _webUa =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -539,8 +545,9 @@ class InnertubePlayer {
       collect(streaming['adaptiveFormats'] as List?, false);
       collect(streaming['formats'] as List?, true);
 
-      // itag 140 (aac 128k) first, then audio <=160k by bitrate desc,
-      // then the rest, muxed last.
+      // Candidate order by streaming-quality preference. auto/high keep
+      // the proven order (itag 140 aac 128k first). medium targets ~96k,
+      // low targets the smallest usable stream (data saver). Muxed last.
       int rank(InnertubeStream s) {
         if (s.isMuxed) return 4;
         if (s.itag == 140) return 0;
@@ -548,7 +555,15 @@ class InnertubePlayer {
         return 2;
       }
 
+      final quality = InnertubePlayer.streamingQuality;
       out.sort((a, b) {
+        if (a.isMuxed != b.isMuxed) return a.isMuxed ? 1 : -1;
+        if (quality == 'low' && !a.isMuxed && !b.isMuxed) {
+          return a.bitrate.compareTo(b.bitrate);
+        }
+        if (quality == 'medium' && !a.isMuxed && !b.isMuxed) {
+          return (a.bitrate - 96000).abs().compareTo((b.bitrate - 96000).abs());
+        }
         final r = rank(a).compareTo(rank(b));
         if (r != 0) return r;
         return b.bitrate.compareTo(a.bitrate);
