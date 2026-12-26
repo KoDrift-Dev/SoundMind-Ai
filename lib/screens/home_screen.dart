@@ -1136,6 +1136,25 @@ class _HomeScreenState extends State<HomeScreen>
           titleOf: (t) => t.title,
         );
 
+        // New Releases gets its OWN search: reusing popularRaw starved
+        // the section to 1 track, because Featured/Popular/Your Music
+        // alreadyShown-deduped the same pool first.
+        const newReleaseQueries = [
+          'new songs 2026 Bollywood Punjabi latest releases',
+          'latest new Pakistani songs 2026 releases',
+          'new Punjabi songs 2026 latest',
+          'Bollywood new songs 2026 latest releases',
+        ];
+        final newReleasesRaw = await _safeFeedSearch(
+          _youtubeService.searchVideosPage(
+              preferred.isNotEmpty
+                  ? '${preferred.first} new songs 2026 latest releases'
+                  : newReleaseQueries[rotation % newReleaseQueries.length],
+              page: 1,
+              targetGenre: 'Trending'),
+          'New Releases',
+        );
+        if (!mounted || generation != _feedGeneration) return;
         final becauseArtist = taste.becauseArtist;
         final becauseResults = becauseArtist == null
             ? <OnlineSearchResult>[]
@@ -1167,12 +1186,25 @@ class _HomeScreenState extends State<HomeScreen>
               titleOf: (t) => t.title,
             ).take(80).toList();
           }
-          _newReleasesPool = _dropPreviouslyShown(
-                  taste.rankOnline(popularRaw, sourceBoost: 8),
-                  8,
-                  _lastFeedOnlineIds)
-              .take(30)
-              .toList();
+          var newReleases = dedupeSameSongs(
+            _dropPreviouslyShown(
+                taste.rankOnline(newReleasesRaw, sourceBoost: 8),
+                12,
+                _lastFeedOnlineIds),
+            titleOf: (t) => t.title,
+          );
+          if (newReleases.length < 12) {
+            // Top up from this round's other pools so the strip is
+            // never a single lonely card.
+            newReleases = dedupeSameSongs(
+              [
+                ...newReleases,
+                ...taste.rankOnline([...yourMusicRaw, ...popularRaw]),
+              ],
+              titleOf: (t) => t.title,
+            );
+          }
+          _newReleasesPool = newReleases.take(30).toList();
           _becausePool = taste.rankOnline(becauseResults).take(24).toList();
           _becauseArtist = becauseArtist;
           _topGenrePool = taste.rankOnline(topGenreResults).take(24).toList();
@@ -2997,19 +3029,6 @@ class _HomeBody extends StatelessWidget {
             : const <Track>[]);
     final hasRealRecents = recentlyPlayed.isNotEmpty;
 
-    // ── Priority 3: Your Music (Top searches across all genres) ──
-    final musicItems = _buildDeduplicatedSection(
-      localPool: filteredTracks.isNotEmpty ? filteredTracks : activeTracks,
-      onlinePool: effectiveYourMusicPool,
-      alreadyShown: alreadyShown,
-      targetCount: 24,
-      minCount: 8,
-    );
-    final musicLocal = musicItems
-        .where((item) => !item.isOnline && item.localTrack != null)
-        .map((item) => item.localTrack!)
-        .toList();
-
     List<_HomeFeedItem> onlineSection(List<OnlineSearchResult> pool, int n) {
       final items = <_HomeFeedItem>[];
       for (final o in pool) {
@@ -3023,6 +3042,20 @@ class _HomeBody extends StatelessWidget {
     }
 
     final newReleaseItems = onlineSection(newReleasesPool, 15);
+
+    // ── Priority 3: Your Music (Top searches across all genres) ──
+    final musicItems = _buildDeduplicatedSection(
+      localPool: filteredTracks.isNotEmpty ? filteredTracks : activeTracks,
+      onlinePool: effectiveYourMusicPool,
+      alreadyShown: alreadyShown,
+      targetCount: 24,
+      minCount: 8,
+    );
+    final musicLocal = musicItems
+        .where((item) => !item.isOnline && item.localTrack != null)
+        .map((item) => item.localTrack!)
+        .toList();
+
     final becauseItems = becauseArtist == null
         ? const <_HomeFeedItem>[]
         : onlineSection(becausePool, 15);
