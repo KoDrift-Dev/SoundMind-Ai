@@ -1051,6 +1051,7 @@ class YoutubeService {
     unawaited(_persistStreamCache());
     lastStreamFailureMessage = null;
     lastStreamFailureIsNetwork = false;
+    lastStreamFailureIsCoolPeriod = false;
     return stream.url;
   }
   final Map<String, Future<String?>> _streamInFlight = {};
@@ -1075,7 +1076,39 @@ class YoutubeService {
   String? lastStreamFailureMessage;
   bool lastStreamFailureIsNetwork = false;
 
-  bool get inBotCooldown => _inBotCooldown;
+  /// True when the last failure was the cool period (YouTube temporarily
+  /// limiting this connection), not a broken track. UI shows a calm
+  /// break message and auto-retries when the period ends.
+  bool lastStreamFailureIsCoolPeriod = false;
+
+  /// Combined cool period: the Innertube escalating cooldown (2/5/10 min)
+  /// and this service's own short one, whichever ends later.
+  Duration? get botCooldownRemaining {
+    Duration? remaining = InnertubePlayer.instance.botCooldownRemaining;
+    final until = _botCooldownUntil;
+    if (until != null) {
+      final own = until.difference(DateTime.now());
+      if (own > Duration.zero && (remaining == null || own > remaining)) {
+        remaining = own;
+      }
+    }
+    return remaining;
+  }
+
+  bool get inBotCooldown => botCooldownRemaining != null;
+
+  /// Friendly break wording shown instead of a stream error while the
+  /// connection cools down. Per-connection only: other users/networks
+  /// are unaffected.
+  static String coolPeriodMessage(Duration remaining) {
+    final mins = (remaining.inSeconds / 60).ceil();
+    final when = mins <= 1 ? 'about a minute' : 'about $mins minutes';
+    return 'Taking a short break \u2014 online music will resume automatically '
+        'in $when. Offline songs still work.';
+  }
+
+  String get _coolPeriodMessage =>
+      coolPeriodMessage(botCooldownRemaining ?? const Duration(minutes: 2));
 
   bool get _inBotCooldown =>
       _botCooldownUntil != null && DateTime.now().isBefore(_botCooldownUntil!);
@@ -1084,6 +1117,7 @@ class YoutubeService {
     _botCooldownUntil = null;
     lastStreamFailureMessage = null;
     lastStreamFailureIsNetwork = false;
+    lastStreamFailureIsCoolPeriod = false;
     _latencyEwmaMs = 4000;
     _streamCache.clear();
     _urlHeaders.clear();
@@ -1289,10 +1323,9 @@ class YoutubeService {
   }) async {
     await _ensureNetProfileLoaded();
     if (_inBotCooldown) {
-      final secs = _botCooldownUntil!.difference(DateTime.now()).inSeconds;
-      lastStreamFailureMessage =
-          'YouTube is rate-limiting this connection. Wait ${secs}s or tap Retry to reset.';
+      lastStreamFailureMessage = _coolPeriodMessage;
       lastStreamFailureIsNetwork = true;
+      lastStreamFailureIsCoolPeriod = true;
       return (null, null, null);
     }
 
@@ -1319,6 +1352,7 @@ class YoutubeService {
         _lastWinningClient = primary;
         lastStreamFailureMessage = null;
         lastStreamFailureIsNetwork = false;
+        lastStreamFailureIsCoolPeriod = false;
         _recordLatency(sw);
         unawaited(_persistNetProfile());
         return (first, primary, verifiedUrl);
@@ -1357,16 +1391,18 @@ class YoutubeService {
 
     if (sawBot && !sawNet) {
       _botCooldownUntil = DateTime.now().add(_botCooldown);
-      lastStreamFailureMessage =
-          'YouTube is temporarily blocking this connection. Try switching VPN or tap Retry.';
+      lastStreamFailureMessage = _coolPeriodMessage;
       lastStreamFailureIsNetwork = true;
+      lastStreamFailureIsCoolPeriod = true;
     } else if (sawNet) {
       lastStreamFailureMessage =
           'Connection timed out while loading stream. Check your network/VPN and retry.';
       lastStreamFailureIsNetwork = true;
+      lastStreamFailureIsCoolPeriod = false;
     } else {
       lastStreamFailureMessage = 'This track is unavailable on YouTube.';
       lastStreamFailureIsNetwork = false;
+      lastStreamFailureIsCoolPeriod = false;
     }
     return (null, null, null);
   }
@@ -1403,10 +1439,9 @@ class YoutubeService {
         // exactly the hammering that deepened the flag (49s fail in log).
         // Fail fast; cooldown + one calm VISIONOS retry is the way back.
         if (InnertubePlayer.instance.inBotCooldown) {
-          lastStreamFailureMessage =
-              'YouTube is temporarily rate-limiting this connection. '
-              'Wait a few minutes without tapping, then play again.';
+          lastStreamFailureMessage = _coolPeriodMessage;
           lastStreamFailureIsNetwork = true;
+          lastStreamFailureIsCoolPeriod = true;
           debugPrint('YoutubeService: $videoId skipped explode fallback '
               '(bot cooldown)');
           return null;

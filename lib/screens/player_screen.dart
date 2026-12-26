@@ -1942,7 +1942,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                                         positionText: _currentTrack.isResolving ? '--:--' : positionText,
                                         durationText: _currentTrack.isResolving
                                             ? (total.inMilliseconds > 0 ? totalText : 'Loading stream...')
-                                            : (_currentTrack.resolutionError != null ? 'Stream error' : endTimeText),
+                                            : (_currentTrack.resolutionError != null ? (_currentTrack.resolutionError!.contains('short break') ? 'Taking a break' : 'Stream error') : endTimeText),
                                         trackDurationText: trackDurationText,
                                         isResolving: _currentTrack.isResolving,
                                         resolutionError: _currentTrack.resolutionError,
@@ -3356,8 +3356,16 @@ class _VinylDisc extends StatelessWidget {
                         shape: BoxShape.circle,
                         color: Colors.black.withValues(alpha: 0.65),
                       ),
-                      child: const Center(
-                        child: Icon(Icons.error_outline_rounded, color: Colors.redAccent, size: 30),
+                      child: Center(
+                        child: Icon(
+                          (track.resolutionError?.contains('short break') ?? false)
+                              ? Icons.coffee_rounded
+                              : Icons.error_outline_rounded,
+                          color: (track.resolutionError?.contains('short break') ?? false)
+                              ? Colors.amberAccent
+                              : Colors.redAccent,
+                          size: 30,
+                        ),
                       ),
                     ),
                 ],

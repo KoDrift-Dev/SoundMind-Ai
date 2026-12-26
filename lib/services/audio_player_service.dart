@@ -52,6 +52,9 @@ class AudioPlayerService extends ChangeNotifier {
   int? _resolvingTrackIndex;
   final Set<String> _retriedOnlineIds = {};
   Future<bool>? _recoveryInFlight;
+  Timer? _coolPeriodRetryTimer;
+  int _coolPeriodAutoRetries = 0;
+  String? _coolPeriodRetryTrackId;
 
   BaseAudioHandler? _audioHandler;
 
@@ -1011,7 +1014,52 @@ class AudioPlayerService extends ChangeNotifier {
       track.isResolving = false;
       track.resolutionError = error;
       notifyListeners();
+      _scheduleCoolPeriodRetry(track);
     }
+  }
+
+  /// Cool period (YouTube temporarily limiting this connection): instead
+  /// of leaving a stream error, wait out the break and retry the same
+  /// track once automatically. One calm attempt per cool period, max 3,
+  /// and only if that track is still the current one \u2014 never hijack
+  /// whatever the user started playing meanwhile (e.g. offline songs).
+  void _scheduleCoolPeriodRetry(Track track) {
+    final remaining = YoutubeService.instance.botCooldownRemaining;
+    if (remaining == null || track.onlineId == null) return;
+    if (_coolPeriodRetryTrackId != track.onlineId) {
+      _coolPeriodRetryTrackId = track.onlineId;
+      _coolPeriodAutoRetries = 0;
+    }
+    if (_coolPeriodAutoRetries >= 3) return;
+    _coolPeriodRetryTimer?.cancel();
+    debugPrint('AudioPlayerService: cool period ${remaining.inSeconds}s, '
+        'auto-retry scheduled for ${track.onlineId}');
+    _coolPeriodRetryTimer =
+        Timer(remaining + const Duration(seconds: 5), () async {
+      final idx = currentPlaylist.indexOf(track);
+      if (idx < 0 || player.playing) return;
+      // User moved on to something else; don't interrupt it.
+      if (_resolvingTrackIndex != idx &&
+          player.currentIndex != null &&
+          player.currentIndex != idx) {
+        return;
+      }
+      _coolPeriodAutoRetries++;
+      track.isResolving = true;
+      track.resolutionError = null;
+      _resolvingTrackIndex = idx;
+      notifyListeners();
+      final url =
+          await YoutubeService.instance.getAudioStreamUrl(track.onlineId!);
+      if (url != null && url.isNotEmpty) {
+        _coolPeriodAutoRetries = 0;
+        await hydratePendingTrack(url);
+      } else {
+        markPendingTrackFailed(
+            YoutubeService.instance.lastStreamFailureMessage ??
+                'Could not stream this track. Please try another track.');
+      }
+    });
   }
 
   /// Centralized Bluetooth-safe playback initiator.
@@ -1405,9 +1453,12 @@ class AudioPlayerService extends ChangeNotifier {
       }
       if (isOnline && currentPlaylist.length == 1) {
         failedTrack.isResolving = false;
-        failedTrack.resolutionError =
-            'Stream failed to play (403 or network error). Tap Retry.';
+        final remaining = YoutubeService.instance.botCooldownRemaining;
+        failedTrack.resolutionError = remaining != null
+            ? YoutubeService.coolPeriodMessage(remaining)
+            : 'Stream failed to play (403 or network error). Tap Retry.';
         notifyListeners();
+        if (remaining != null) _scheduleCoolPeriodRetry(failedTrack);
         return false;
       }
     }

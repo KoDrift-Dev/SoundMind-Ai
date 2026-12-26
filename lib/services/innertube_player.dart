@@ -276,8 +276,17 @@ class InnertubePlayer {
   DateTime? _lastResolveStartedAt;
   bool _sawBotCheck = false;
 
-  bool get inBotCooldown =>
-      _botCooldownUntil != null && DateTime.now().isBefore(_botCooldownUntil!);
+  bool get inBotCooldown => botCooldownRemaining != null;
+
+  /// Time left in the current cool period, or null when not cooling down.
+  /// UI uses this to tell the user how long the break is instead of
+  /// showing a stream error.
+  Duration? get botCooldownRemaining {
+    final until = _botCooldownUntil;
+    if (until == null) return null;
+    final remaining = until.difference(DateTime.now());
+    return remaining > Duration.zero ? remaining : null;
+  }
 
   void _enterBotCooldown(String why) {
     // Escalating cooldown: repeated taps/probes against a flagged IP

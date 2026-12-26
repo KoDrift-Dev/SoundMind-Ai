@@ -45,7 +45,11 @@ class OnlinePlaybackHelper {
         final reason = youtubeService.lastStreamFailureMessage ??
             'Could not stream "${track.title}". Please try another track.';
         AudioPlayerService.instance.markPendingTrackFailed(reason);
-        NotificationService.instance.addError('Streaming Unavailable', reason);
+        NotificationService.instance.addError(
+            youtubeService.lastStreamFailureIsCoolPeriod
+                ? 'Taking a short break'
+                : 'Streaming Unavailable',
+            reason);
       }
     }).catchError((e) {
       debugPrint('OnlinePlaybackHelper: Error resolving stream: $e');
