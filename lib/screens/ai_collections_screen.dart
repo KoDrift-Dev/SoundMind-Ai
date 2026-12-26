@@ -306,17 +306,10 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
       },
       child: Scaffold(
         backgroundColor: Colors.transparent,
-        body: Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: isDark
-                  ? const [Color(0xFF070B14), Color(0xFF0F1623), Color(0xFF0A0E1A)]
-                  : const [Color(0xFFF0F4FF), Color(0xFFECEFF8), Color(0xFFE8EDF7)],
-            ),
-          ),
-          child: SafeArea(
+        // Transparent: animated AmbientBackground (gradient + glow orbs
+        // + notes + equalizer) shows through, same as Search — the old
+        // opaque gradient covered it and read flat/solid.
+        body: SafeArea(
             top: true,
             bottom: false,
             child: Column(
@@ -325,12 +318,97 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
                 const SizedBox(height: 12),
                 _buildHeader(accentColor),
                 Expanded(
-                  child: _inlineTitle != null 
-                      ? _buildInlineTrackList(accentColor) 
+                  child: _inlineTitle != null
+                      ? _buildInlineTrackList(accentColor)
                       : _buildTabBarView(accentColor, isDark),
                 ),
               ],
             ),
+        ),
+      ),
+    );
+  }
+
+
+  /// Deep-glass card decoration, same family as Home/Search: near-black
+  /// diagonal gradient tinted by the section accent, soft lavender rim,
+  /// gentle shadow. No flat solid fills, no blur (scroll stays smooth).
+  BoxDecoration _glassDecoration(Color accentColor, bool isDark,
+      {double radius = AppRadius.lg, bool selected = false}) {
+    return BoxDecoration(
+      gradient: LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: isDark
+            ? [
+                Color.lerp(accentColor, const Color(0xFF070812),
+                    selected ? 0.55 : 0.82)!,
+                Color.lerp(accentColor, const Color(0xFF0B0618),
+                    selected ? 0.68 : 0.90)!,
+              ]
+            : [Colors.white, const Color(0xFFF5F3FF)],
+      ),
+      borderRadius: BorderRadius.circular(radius),
+      border: Border.all(
+        color: selected
+            ? accentColor
+            : AppColors.lavender.withValues(alpha: isDark ? 0.22 : 0.35),
+      ),
+      boxShadow: [
+        BoxShadow(
+          color: accentColor.withValues(alpha: isDark ? 0.10 : 0.08),
+          blurRadius: 14,
+          offset: const Offset(0, 5),
+        ),
+      ],
+    );
+  }
+
+  /// Top-bar action button — deep glass circle like Home search/bell.
+  Widget _topAction({
+    required IconData icon,
+    required bool isDark,
+    required String tooltip,
+    required VoidCallback onPressed,
+    int badgeCount = 0,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: GestureDetector(
+        onTap: onPressed,
+        child: Container(
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: isDark
+                  ? [
+                      Colors.white.withValues(alpha: 0.10),
+                      Colors.white.withValues(alpha: 0.03),
+                    ]
+                  : [Colors.white, const Color(0xFFEDE9FE)],
+            ),
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: AppColors.lavender.withValues(alpha: 0.32),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.08),
+                blurRadius: 10,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Badge(
+            isLabelVisible: badgeCount > 0,
+            label: Text('$badgeCount'),
+            backgroundColor: AppColors.pink,
+            child: Icon(icon,
+                color: isDark ? Colors.white : const Color(0xFF1E293B),
+                size: 21),
           ),
         ),
       ),
@@ -396,7 +474,7 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
 
     if (_inlineTitle != null) {
       return Padding(
-        padding: AppSpacing.searchTitlePadding,
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
         child: Row(
           children: [
             GestureDetector(
@@ -411,28 +489,68 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
                 }
               },
               child: Container(
-                width: 38,
-                height: 38,
+                width: 42,
+                height: 42,
                 margin: const EdgeInsets.only(right: 12),
                 decoration: BoxDecoration(
-                  color: isDark ? Colors.white.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.05),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: isDark ? Colors.white.withValues(alpha: 0.12) : Colors.black.withValues(alpha: 0.1)),
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: isDark
+                        ? [
+                            Colors.white.withValues(alpha: 0.12),
+                            Colors.white.withValues(alpha: 0.04),
+                          ]
+                        : [Colors.white, const Color(0xFFEDE9FE)],
+                  ),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: AppColors.lavender.withValues(alpha: 0.35),
+                  ),
                 ),
-                child: Icon(Icons.arrow_back_ios_new_rounded, color: accentColor, size: 16),
+                child: Icon(Icons.arrow_back_ios_new_rounded,
+                    color: accentColor, size: 16),
               ),
             ),
             Expanded(
-              child: Text(
-                _inlineTitle!,
-                style: TextStyle(
-                  fontFamily: AppTypography.displayFont,
-                  fontSize: AppTypography.displayM,
-                  color: accentColor,
-                  letterSpacing: AppTypography.displayLetterSpacing,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'YOUR COLLECTION',
+                    style: TextStyle(
+                      fontFamily: AppTypography.uiFont,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 2.4,
+                      color: AppColors.lavender.withValues(alpha: 0.9),
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    _inlineTitle!,
+                    style: TextStyle(
+                      fontFamily: AppTypography.displayFont,
+                      fontSize: 24,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -0.5,
+                      color: isDark ? Colors.white : const Color(0xFF0B132B),
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  if (_inlineTracks != null)
+                    Text(
+                      '${_inlineTracks!.length} songs',
+                      style: TextStyle(
+                        fontFamily: AppTypography.uiFont,
+                        fontSize: 12,
+                        color: isDark
+                            ? Colors.white.withValues(alpha: 0.55)
+                            : const Color(0xFF475569),
+                      ),
+                    ),
+                ],
               ),
             ),
           ],
@@ -443,149 +561,248 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // Premium header, same language as Search "Find your sound":
+        // gradient badge + eyebrow + bold title + real counts subtitle,
+        // deep-glass circle actions (Home search/bell style).
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 20),
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                'Library',
-                style: TextStyle(
-                  fontFamily: AppTypography.displayFont,
-                  fontSize: AppTypography.displayM,
-                  color: accentColor,
-                  letterSpacing: AppTypography.displayLetterSpacing,
+              Container(
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: AppColors.primaryGradient,
+                  ),
+                  borderRadius: BorderRadius.circular(16),
+                  boxShadow: [
+                    BoxShadow(
+                      color: AppColors.violet.withValues(alpha: 0.45),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: const Icon(
+                  Icons.library_music_rounded,
+                  color: Colors.white,
+                  size: 24,
                 ),
               ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  StreamBuilder<List<DownloadTask>>(
-                    stream: DownloadService.instance.watchAllDownloads(),
-                    initialData: DownloadService.instance.getAllTasks(),
-                    builder: (context, snapshot) {
-                      final activeCount = (snapshot.data ?? [])
-                          .where(
-                            (t) =>
-                                t.status == DownloadStatus.downloading ||
-                                t.status == DownloadStatus.converting,
-                          )
-                          .length;
-                      final iconColor = isDark ? Colors.white70 : const Color(0xFF1E293B);
-                      return IconButton(
-                        icon: Badge(
-                          isLabelVisible: activeCount > 0,
-                          label: Text('$activeCount'),
-                          backgroundColor: accentColor,
-                          child: Icon(
-                            Icons.download_rounded,
-                            color: iconColor,
-                            size: 22,
-                          ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'YOUR COLLECTION',
+                      style: TextStyle(
+                        fontFamily: AppTypography.uiFont,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 2.4,
+                        color: AppColors.lavender.withValues(alpha: 0.9),
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    RichText(
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      text: TextSpan(
+                        style: TextStyle(
+                          fontFamily: AppTypography.displayFont,
+                          fontSize: 27,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -0.5,
+                          color:
+                              isDark ? Colors.white : const Color(0xFF0B132B),
                         ),
-                        tooltip: 'Download History & Analytics',
-                        onPressed: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => const DownloadsScreen(),
-                            ),
-                          );
-                        },
+                        children: const [
+                          TextSpan(text: 'Your '),
+                          TextSpan(
+                            text: 'library',
+                            style: TextStyle(color: AppColors.lavender),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${_libraryTracks.length} songs • ${_customPlaylists.length} playlists • ${_favoriteTracks.length} favorites',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: AppTypography.uiFont,
+                        fontSize: 12,
+                        color: isDark
+                            ? Colors.white.withValues(alpha: 0.55)
+                            : const Color(0xFF475569),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              StreamBuilder<List<DownloadTask>>(
+                stream: DownloadService.instance.watchAllDownloads(),
+                initialData: DownloadService.instance.getAllTasks(),
+                builder: (context, snapshot) {
+                  final activeCount = (snapshot.data ?? [])
+                      .where(
+                        (t) =>
+                            t.status == DownloadStatus.downloading ||
+                            t.status == DownloadStatus.converting,
+                      )
+                      .length;
+                  return _topAction(
+                    icon: Icons.download_rounded,
+                    isDark: isDark,
+                    tooltip: 'Download History & Analytics',
+                    badgeCount: activeCount,
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const DownloadsScreen(),
+                        ),
                       );
                     },
-                  ),
-                  IconButton(
-                    icon: Icon(
-                      Icons.pie_chart_outline_rounded,
-                      color: isDark ? Colors.white70 : const Color(0xFF1E293B),
-                      size: 22,
-                    ),
-                    tooltip: 'Storage & Category Insights',
-                    onPressed: () => StorageInsightsSheet.show(
-                      context,
-                      accentColor: accentColor,
-                    ),
-                  ),
-                ],
+                  );
+                },
+              ),
+              const SizedBox(width: 10),
+              _topAction(
+                icon: Icons.pie_chart_outline_rounded,
+                isDark: isDark,
+                tooltip: 'Storage & Category Insights',
+                onPressed: () => StorageInsightsSheet.show(
+                  context,
+                  accentColor: accentColor,
+                ),
               ),
             ],
           ),
         ),
+        const SizedBox(height: 16),
+        // Tab top-bar: deep-glass gradient panel, gradient pill indicator
+        // (was flat solid accent on transparent).
         AnimatedBuilder(
           animation: _tabController,
           builder: (context, _) {
             final isDark = Theme.of(context).brightness == Brightness.dark;
-            final currentAccent = _getTabAccent(_tabController.index, isDark, accentColor);
-            return TabBar(
-              controller: _tabController,
-              isScrollable: true,
-              indicator: BoxDecoration(
-                color: currentAccent,
-                borderRadius: BorderRadius.circular(20),
+            final currentAccent =
+                _getTabAccent(_tabController.index, isDark, accentColor);
+            return Container(
+              margin: const EdgeInsets.symmetric(horizontal: 16),
+              padding: const EdgeInsets.all(5),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: isDark
+                      ? [
+                          const Color(0xFF1D1438).withValues(alpha: 0.85),
+                          const Color(0xFF120B28).withValues(alpha: 0.85),
+                        ]
+                      : [Colors.white, const Color(0xFFF5F3FF)],
+                ),
+                borderRadius: BorderRadius.circular(28),
+                border: Border.all(
+                  color: AppColors.lavender.withValues(alpha: 0.25),
+                ),
                 boxShadow: [
                   BoxShadow(
-                    color: currentAccent.withValues(alpha: 0.4),
-                    blurRadius: 8,
-                    offset: const Offset(0, 3),
+                    color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.08),
+                    blurRadius: 16,
+                    offset: const Offset(0, 6),
                   ),
                 ],
               ),
-              labelColor: Colors.white,
-              unselectedLabelColor: isDark
-                  ? Colors.white.withValues(alpha: 0.55)
-                  : const Color(0xFF0B132B).withValues(alpha: 0.60),
-              labelStyle: TextStyle(
-                fontFamily: AppTypography.uiFont,
-                fontSize: AppTypography.labelL,
-                fontWeight: FontWeight.w700,
-              ),
-              unselectedLabelStyle: TextStyle(
-                fontFamily: AppTypography.uiFont,
-                fontSize: AppTypography.labelL,
-                fontWeight: FontWeight.w600,
-              ),
-              indicatorSize: TabBarIndicatorSize.tab,
-              dividerColor: Colors.transparent,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              labelPadding: const EdgeInsets.symmetric(horizontal: 16),
-              tabAlignment: TabAlignment.start,
-              tabs: [
-                const Tab(text: 'Download'),
-                const Tab(text: 'All Songs'),
-                const Tab(text: 'Playlists'),
-                const Tab(text: 'Recently Added'),
-                const Tab(text: 'Favorites'),
-                const Tab(text: 'Artists'),
-                const Tab(text: 'Albums'),
-                const Tab(text: 'Folders'),
-                const Tab(text: 'History'),
-                Tab(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text('Review'),
-                      if (_reviewTracks.isNotEmpty) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                          decoration: BoxDecoration(
-                            color: currentAccent.withValues(alpha: 0.25),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            '${_reviewTracks.length}',
-                            style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: currentAccent),
-                          ),
-                        ),
-                      ],
+              child: TabBar(
+                controller: _tabController,
+                isScrollable: true,
+                indicator: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                    colors: [
+                      currentAccent,
+                      Color.lerp(currentAccent, AppColors.pink, 0.45)!,
                     ],
                   ),
+                  borderRadius: BorderRadius.circular(22),
+                  boxShadow: [
+                    BoxShadow(
+                      color: currentAccent.withValues(alpha: 0.40),
+                      blurRadius: 10,
+                      offset: const Offset(0, 3),
+                    ),
+                  ],
                 ),
-              ],
+                labelColor: Colors.white,
+                unselectedLabelColor: isDark
+                    ? Colors.white.withValues(alpha: 0.60)
+                    : const Color(0xFF0B132B).withValues(alpha: 0.60),
+                labelStyle: const TextStyle(
+                  fontFamily: AppTypography.uiFont,
+                  fontSize: AppTypography.labelL,
+                  fontWeight: FontWeight.w800,
+                ),
+                unselectedLabelStyle: const TextStyle(
+                  fontFamily: AppTypography.uiFont,
+                  fontSize: AppTypography.labelL,
+                  fontWeight: FontWeight.w600,
+                ),
+                indicatorSize: TabBarIndicatorSize.tab,
+                dividerColor: Colors.transparent,
+                splashBorderRadius: BorderRadius.circular(22),
+                padding: EdgeInsets.zero,
+                labelPadding: const EdgeInsets.symmetric(horizontal: 16),
+                tabAlignment: TabAlignment.start,
+                tabs: [
+                  const Tab(text: 'Download'),
+                  const Tab(text: 'All Songs'),
+                  const Tab(text: 'Playlists'),
+                  const Tab(text: 'Recently Added'),
+                  const Tab(text: 'Favorites'),
+                  const Tab(text: 'Artists'),
+                  const Tab(text: 'Albums'),
+                  const Tab(text: 'Folders'),
+                  const Tab(text: 'History'),
+                  Tab(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text('Review'),
+                        if (_reviewTracks.isNotEmpty) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 1),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.25),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              '${_reviewTracks.length}',
+                              style: const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             );
           },
         ),
+        const SizedBox(height: 6),
       ],
     );
   }
@@ -666,11 +883,8 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
                 Expanded(
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [
-                          accentColor,
-                          accentColor.withValues(alpha: 0.75),
-                        ],
+                      gradient: const LinearGradient(
+                        colors: AppColors.primaryGradient,
                       ),
                       borderRadius: BorderRadius.circular(AppRadius.full),
                       boxShadow: [
@@ -846,7 +1060,7 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
       context: context,
       builder: (ctx) {
         return AlertDialog(
-          backgroundColor: isDark ? const Color(0xFF0D1527) : Colors.white,
+          backgroundColor: isDark ? const Color(0xFF171233) : Colors.white,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AppRadius.lg),
             side: BorderSide(color: accentColor.withValues(alpha: 0.3)),
@@ -953,22 +1167,12 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
         },
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: isDark ? const Color(0xFF0D1527) : Colors.white,
-            borderRadius: BorderRadius.circular(AppRadius.md),
-            border: Border.all(color: accentColor.withValues(alpha: isDark ? 0.22 : 0.3)),
-          ),
+          decoration: _glassDecoration(accentColor, isDark,
+              radius: AppRadius.md),
           child: Row(
             children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: accentColor.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Icon(icon, color: accentColor, size: 20),
-              ),
+              PremiumSectionIcon(
+                  icon: icon, accentColor: accentColor, size: 38),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -1021,19 +1225,18 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontFamily: AppTypography.displayFont,
+                  fontFamily: AppTypography.uiFont,
                   fontSize: 18,
-                  fontWeight: FontWeight.bold,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.3,
                   color: isDark ? Colors.white : Colors.black87,
                 ),
               ),
             ),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: accentColor.withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(12),
-              ),
+              decoration: PremiumPill.decoration(
+                  selected: false, isDark: isDark, accentColor: accentColor),
               child: Text(
                 'AI & Rules',
                 style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: accentColor),
@@ -1086,19 +1289,18 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontFamily: AppTypography.displayFont,
+                  fontFamily: AppTypography.uiFont,
                   fontSize: 16,
-                  fontWeight: FontWeight.bold,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.3,
                   color: isDark ? Colors.white : Colors.black87,
                 ),
               ),
             ),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: accentColor.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(10),
-              ),
+              decoration: PremiumPill.decoration(
+                  selected: false, isDark: isDark, accentColor: accentColor),
               child: Text(
                 'Composable Rules',
                 style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: accentColor),
@@ -1126,11 +1328,8 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
                 child: Container(
                   width: 200,
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF0F1A30) : Colors.white,
-                    borderRadius: BorderRadius.circular(AppRadius.md),
-                    border: Border.all(color: accentColor.withValues(alpha: isDark ? 0.25 : 0.2)),
-                  ),
+                  decoration: _glassDecoration(accentColor, isDark,
+                      radius: AppRadius.md),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -1185,9 +1384,10 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontFamily: AppTypography.displayFont,
+                  fontFamily: AppTypography.uiFont,
                   fontSize: 18,
-                  fontWeight: FontWeight.bold,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.3,
                   color: isDark ? Colors.white : Colors.black87,
                 ),
               ),
@@ -1206,11 +1406,8 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
         if (_customPlaylists.isEmpty)
           Container(
             padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 20),
-            decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF0D1527) : Colors.white,
-              borderRadius: BorderRadius.circular(AppRadius.md),
-              border: Border.all(color: isDark ? Colors.white12 : Colors.black12),
-            ),
+            decoration: _glassDecoration(accentColor, isDark,
+                radius: AppRadius.lg),
             child: Column(
               children: [
                 Icon(Icons.queue_music_rounded, size: 48, color: isDark ? Colors.white24 : Colors.black26),
@@ -1247,21 +1444,13 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
               final playlist = _customPlaylists[index];
               return Container(
                 margin: const EdgeInsets.only(bottom: 8),
-                decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFF0D1527) : Colors.white,
-                  borderRadius: BorderRadius.circular(AppRadius.md),
-                  border: Border.all(color: accentColor.withValues(alpha: isDark ? 0.22 : 0.3)),
-                ),
+                decoration: _glassDecoration(accentColor, isDark,
+                    radius: AppRadius.lg),
                 child: ListTile(
-                  leading: Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(
-                      color: accentColor.withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Icon(Icons.playlist_play_rounded, color: accentColor, size: 24),
-                  ),
+                  leading: PremiumSectionIcon(
+                      icon: Icons.playlist_play_rounded,
+                      accentColor: accentColor,
+                      size: 44),
                   title: Text(
                     playlist.name,
                     style: TextStyle(
@@ -1316,14 +1505,7 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
           child: Container(
             margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
             padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF0D1527).withValues(alpha: 0.65) : Colors.white.withValues(alpha: 0.85),
-              borderRadius: BorderRadius.circular(AppRadius.lg),
-              border: Border.all(color: accentColor.withValues(alpha: isDark ? 0.22 : 0.30)),
-              boxShadow: [
-                BoxShadow(color: accentColor.withValues(alpha: 0.08), blurRadius: 10, offset: const Offset(0, 2)),
-              ],
-            ),
+            decoration: _glassDecoration(accentColor, isDark),
             child: Row(
               children: [
                 TrackArtwork(track: firstTrack, width: 56, height: 56, borderRadius: AppRadius.md, showShadow: false),
@@ -1373,14 +1555,7 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
           child: Container(
             margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
             padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF0D1527).withValues(alpha: 0.65) : Colors.white.withValues(alpha: 0.85),
-              borderRadius: BorderRadius.circular(AppRadius.lg),
-              border: Border.all(color: accentColor.withValues(alpha: isDark ? 0.22 : 0.30)),
-              boxShadow: [
-                BoxShadow(color: accentColor.withValues(alpha: 0.08), blurRadius: 10, offset: const Offset(0, 2)),
-              ],
-            ),
+            decoration: _glassDecoration(accentColor, isDark),
             child: Row(
               children: [
                 TrackArtwork(track: firstTrack, width: 64, height: 64, borderRadius: AppRadius.md, showShadow: false),
@@ -1550,27 +1725,8 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
         duration: const Duration(milliseconds: 120),
         margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: isSelected 
-              ? accentColor.withValues(alpha: 0.18) 
-              : (isDark
-                  ? const Color(0xFF0D1527).withValues(alpha: 0.65)
-                  : Colors.white.withValues(alpha: 0.85)),
-          borderRadius: BorderRadius.circular(AppRadius.md),
-          border: Border.all(
-            color: isSelected
-                ? accentColor
-                : accentColor.withValues(alpha: isDark ? 0.22 : 0.30),
-            width: 1,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: accentColor.withValues(alpha: 0.08),
-              blurRadius: 10,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
+        decoration: _glassDecoration(accentColor, isDark,
+            radius: AppRadius.lg, selected: isSelected),
         child: Row(
           children: [
             if (_isSelectionMode) ...[
@@ -1669,7 +1825,7 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
       // scroll instead of overflowing (was "BOTTOM OVERFLOWED BY 39 PIXELS"
       // when the extra Reset tile showed for user-override tracks).
       isScrollControlled: true,
-      backgroundColor: isDark ? const Color(0xFF0D1527) : Colors.white,
+      backgroundColor: isDark ? const Color(0xFF171233) : Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.lg)),
       ),
@@ -1767,7 +1923,7 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: isDark ? const Color(0xFF0D1527) : Colors.white,
+        backgroundColor: isDark ? const Color(0xFF171233) : Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.lg)),
         title: Text('Classify Audio', style: TextStyle(color: isDark ? Colors.white : Colors.black87, fontWeight: FontWeight.bold)),
         content: SingleChildScrollView(
@@ -1809,19 +1965,31 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Container(
-              width: 80,
-              height: 80,
+              width: 84,
+              height: 84,
               decoration: BoxDecoration(
-                color: isDark
-                    ? Colors.white.withValues(alpha: 0.06)
-                    : Colors.black.withValues(alpha: 0.05),
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: accentColor.withValues(alpha: 0.3),
-                  width: 1,
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Color.lerp(accentColor, const Color(0xFF070812),
+                        isDark ? 0.45 : 0.05)!,
+                    Color.lerp(accentColor, AppColors.pink, 0.35)!,
+                  ],
                 ),
+                borderRadius: BorderRadius.circular(28),
+                border: Border.all(
+                  color: AppColors.lavender.withValues(alpha: 0.35),
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: accentColor.withValues(alpha: 0.35),
+                    blurRadius: 20,
+                    offset: const Offset(0, 8),
+                  ),
+                ],
               ),
-              child: Icon(icon, size: 38, color: accentColor),
+              child: Icon(icon, size: 38, color: Colors.white),
             ),
             const SizedBox(height: 22),
             Text(
