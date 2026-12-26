@@ -1777,6 +1777,9 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   void _loadOnlineTabIfNeeded() {
+    // Re-read preferred genres every time the Online tab opens so a
+    // Settings unselect+save shows up without an app restart.
+    _loadUserPreferredGenres();
     if (_singles.isEmpty && !_isSinglesLoading) {
       _loadSingles();
     }
@@ -2220,13 +2223,19 @@ class _HomeScreenState extends State<HomeScreen>
         'Bollywood', 'Punjabi', 'Coke Studio', 'Qawali', 'Sufi',
         'Ghazal', 'Indie', 'Lo-fi', 'Acoustic', 'Folk', 'Pop',
       ];
-      final pillPool = _userPreferredGenres.isNotEmpty
-          ? _userPreferredGenres
-          : kBrowseGenres.where((g) => g != 'All' && g != 'Trending').toList();
+      // Chips ALWAYS show every genre (user report 26 Dec: after
+      // unselecting genres in Settings + save, only the old selected
+      // ones — All/Bollywood/Sufi — remained). Preferred genres lead,
+      // then desi-first, then the rest; unselecting all = full list.
+      final allGenres =
+          kBrowseGenres.where((g) => g != 'All' && g != 'Trending').toList();
+      final seenPills = <String>{'All'};
       final singlesPills = [
         'All',
-        ...desiFirst.where(pillPool.contains),
-        ...pillPool.where((g) => !desiFirst.contains(g)),
+        ..._userPreferredGenres.where(
+            (g) => allGenres.contains(g) && seenPills.add(g)),
+        ...desiFirst.where((g) => allGenres.contains(g) && seenPills.add(g)),
+        ...allGenres.where(seenPills.add),
       ];
 
       // Dedicated Online tab: accessible even if local library is empty
@@ -4283,23 +4292,39 @@ class _OnlineMixesRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 2-column grid: fills the width even with 1-2 mixes, no empty half.
-    if (isLoading && mixes.isEmpty) {
+    // Explicit 2-per-row Column, NOT a shrinkWrap GridView: inside the
+    // outer CustomScrollView the grid viewport reserved extra height
+    // below the last row, leaving a big empty gap before Singles
+    // (user screenshot 26 Dec). Rows size exactly to their cards.
+    Widget twoPerRow(List<Widget> cards) {
+      final rows = <Widget>[];
+      for (var i = 0; i < cards.length; i += 2) {
+        if (rows.isNotEmpty) rows.add(const SizedBox(height: 12));
+        rows.add(Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(child: cards[i]),
+            const SizedBox(width: 12),
+            Expanded(
+              child: i + 1 < cards.length ? cards[i + 1] : const SizedBox.shrink(),
+            ),
+          ],
+        ));
+      }
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20),
-        child: GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 2,
-            crossAxisSpacing: 12,
-            mainAxisSpacing: 12,
-            mainAxisExtent: 86,
-          ),
-          itemCount: 4,
-          itemBuilder: (_, __) => _OnlineSkeletonBox(isDark: isDark, radius: 16),
-        ),
+        child: Column(mainAxisSize: MainAxisSize.min, children: rows),
       );
+    }
+
+    if (isLoading && mixes.isEmpty) {
+      return twoPerRow(List.generate(
+        4,
+        (_) => SizedBox(
+          height: 86,
+          child: _OnlineSkeletonBox(isDark: isDark, radius: 16),
+        ),
+      ));
     }
     if (mixes.isEmpty) {
       return Container(
@@ -4320,26 +4345,15 @@ class _OnlineMixesRow extends StatelessWidget {
         ),
       );
     }
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20),
-      child: GridView.builder(
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 2,
-          crossAxisSpacing: 12,
-          mainAxisSpacing: 12,
-          mainAxisExtent: 86,
-        ),
-        itemCount: mixes.length,
-        itemBuilder: (context, i) => _OnlineMixCard(
-          mix: mixes[i],
+    return twoPerRow([
+      for (final mix in mixes)
+        _OnlineMixCard(
+          mix: mix,
           isDark: isDark,
           accentColor: accentColor,
-          onTap: () => onTapMix(mixes[i]),
+          onTap: () => onTapMix(mix),
         ),
-      ),
-    );
+    ]);
   }
 }
 
