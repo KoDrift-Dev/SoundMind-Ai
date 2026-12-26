@@ -21,6 +21,11 @@ class OnlineDownloadHelper {
       // Resolve videoId from track.onlineId
       String videoId = currentTrack.onlineId ?? '';
 
+      if (videoId.isEmpty &&
+          (currentTrack.filePath?.startsWith('online:') ?? false)) {
+        videoId = currentTrack.filePath!.substring('online:'.length);
+      }
+
       // Fallback: Check if filePath contains video ID or query parameter
       if (videoId.isEmpty && currentTrack.filePath != null) {
         final uri = Uri.tryParse(currentTrack.filePath!);

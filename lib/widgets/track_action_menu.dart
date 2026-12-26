@@ -80,9 +80,14 @@ class TrackActionMenu extends StatefulWidget {
 class _TrackActionMenuState extends State<TrackActionMenu> {
   bool _isFav = false;
 
-  bool get isOnline =>
-      widget.onlineTrack != null ||
-      (widget.localTrack?.filePath?.startsWith('http') ?? false);
+  bool get isOnline {
+    if (widget.onlineTrack != null) return true;
+    final t = widget.localTrack;
+    if (t == null) return false;
+    if (t.onlineId != null && t.onlineId!.isNotEmpty) return true;
+    final path = t.filePath ?? '';
+    return path.startsWith('http') || path.startsWith('online:');
+  }
 
   String get title =>
       widget.onlineTrack?.title ?? widget.localTrack?.title ?? 'Unknown Track';
@@ -133,7 +138,7 @@ class _TrackActionMenuState extends State<TrackActionMenu> {
         iconColor: _isFav ? const Color(0xFFFF2E7E) : null,
         onExecute: (ctx) => _handleToggleFavorite(ctx, _isFav),
       ),
-      if (isOnline && widget.onlineTrack != null)
+      if (isOnline)
         TrackMenuAction(
           id: 'download',
           label: 'Download Track',
