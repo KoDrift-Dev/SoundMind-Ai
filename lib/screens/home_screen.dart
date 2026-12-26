@@ -782,6 +782,9 @@ class _HomeScreenState extends State<HomeScreen>
   DateTime? _lastLoadMoreForYouAt;
   DateTime? _lastLoadMoreSinglesAt;
   int _moreForYouQueryIndex = 0;
+  int _feedGeneration = 0;
+  bool _isLoadingFeed = false;
+  int _feedQueryRotation = 0;
   final YoutubeService _youtubeService = YoutubeService();
 
   // Online Tab dedicated state
@@ -807,20 +810,6 @@ class _HomeScreenState extends State<HomeScreen>
   // therefore rotates through result pages 1..3 on every refresh, always
   // picking a page different from the one it showed last time, so every
   // refresh shows genuinely new songs.
-  final math.Random _feedRandom = math.Random();
-  int _lastFeaturedPage = 0;
-  int _lastPopularPage = 0;
-  int _lastYourMusicPage = 0;
-  int _lastMixPage = 0;
-  int _lastSinglesPage = 0;
-  int _lastShufflePage = 0;
-
-  /// Picks a result page (1..3) different from [lastPage], so the next
-  /// refresh is guaranteed to show different songs than the previous one.
-  int _rotateFeedPage(int lastPage) {
-    final options = <int>[1, 2, 3]..remove(lastPage);
-    return options[_feedRandom.nextInt(options.length)];
-  }
 
   /// IDs of online videos shown by the previous feed refresh / singles
   /// load — the next refresh filters these out so re-ranked repeats
@@ -895,66 +884,10 @@ class _HomeScreenState extends State<HomeScreen>
         .add('System Ready', 'Neural mapping sequence complete.', type: 'system');
     _loadOnlineFeedPool();
     _loadTopTracks();
-    // Stagger secondary Online tab preloads so startup doesn't flood the
-    // network/VPN socket pool all at once.
-    Future.delayed(const Duration(seconds: 6), () {
-      if (mounted) _loadMixes();
-    });
-    Future.delayed(const Duration(seconds: 12), () {
-      if (mounted) _loadSingles();
-    });
-    // Background collect: warm cache for the pages/genres the next
-    // refresh will rotate to, so refresh/next feels instant.
-    Future.delayed(const Duration(seconds: 120), () {
-      if (mounted) _prefetchNextFeedPages();
-    });
-  }
-
-  bool _prefetching = false;
-
-  /// Paced background prefetch (one search at a time, 800ms gaps,
-  /// non-priority so playback resolution always wins). Warms the
-  /// search cache for rotate-pages 2/3 of trending + preferred
-  /// genres, and precaches visible thumbnails.
-  Future<void> _prefetchNextFeedPages() async {
-    if (_prefetching) return;
-    _prefetching = true;
-    try {
-      final genres = UserPreferencesService.instance.getPreferredGenres();
-      final jobs = <Future<void> Function()>[
-        for (final q in _trendingQueryVariants.take(2))
-          for (final page in [2, 3])
-            () => _youtubeService.prefetchSearchPage(q,
-                page: page, targetGenre: 'Trending'),
-        for (final g in genres.take(3))
-          for (final page in [2, 3])
-            () => _youtubeService.prefetchSearchPage(
-                YoutubeService.queryForGenre(g),
-                page: page,
-                targetGenre: g),
-      ];
-      for (final job in jobs.take(2)) {
-        if (!mounted) return;
-        await job();
-        await Future.delayed(const Duration(seconds: 10));
-      }
-      if (mounted) {
-        final thumbs = [..._featuredOnlinePool, ..._popularOnlinePool]
-            .map((t) => t.thumbnailUrl)
-            .whereType<String>()
-            .where((u) => u.isNotEmpty)
-            .take(6);
-        for (final u in thumbs) {
-          if (!mounted) return;
-          try {
-            await precacheImage(NetworkImage(u), context);
-          } catch (_) {}
-        }
-      }
-    } catch (_) {
-    } finally {
-      _prefetching = false;
-    }
+    // Online tab mixes/singles load on first tab open (priority), NOT
+    // preloaded here: searches run one-at-a-time through a single slot,
+    // and preloads queued behind the home feed timed out empty, which
+    // left the Online tab blank and made refresh wait on zombie jobs.
   }
 
   Future<void> _loadFavoriteKeys() async {
@@ -1073,10 +1006,11 @@ class _HomeScreenState extends State<HomeScreen>
     String label,
   ) async {
     try {
-      return await future.timeout(
-        const Duration(seconds: 20),
-        onTimeout: () => <OnlineSearchResult>[],
-      );
+      // No outer timeout: searches queue in one slot, and a timeout here
+      // discarded the result while the queued search still occupied the
+      // slot (zombie job) — the next load then waited on it. The search
+      // itself already has per-attempt timeouts.
+      return await future;
     } catch (e) {
       debugPrint('HomeScreen: $label search error: $e');
       return <OnlineSearchResult>[];
@@ -1084,76 +1018,72 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Future<void> _loadOnlineFeedPool({bool fastRefresh = false}) async {
+    // One feed load at a time; a pull-to-refresh supersedes an in-flight
+    // load instead of queueing another full set of searches behind it.
+    if (_isLoadingFeed && !fastRefresh) return;
+    final generation = ++_feedGeneration;
+    _isLoadingFeed = true;
     try {
       final preferred = UserPreferencesService.instance.getPreferredGenres();
       final taste = TasteProfileService.instance;
       await taste.ensureLoaded();
-      // Cold start (genres skipped, no history): general feed —
-      // trending + latest + rotating mixed genres, never empty.
-      // With a profile: top artists/genres drive the queries and
-      // every pool is taste-ranked (match first, then trending/latest).
       final personalized = taste.personalizedQueries();
+      final rotation = _feedQueryRotation++;
 
-      // On pull-to-refresh, use page 1 with shuffled/varied queries so results
-      // arrive in ~1s instead of walking multiple continuation pages.
-      final featuredPage = fastRefresh ? 1 : _rotateFeedPage(_lastFeaturedPage);
-      _lastFeaturedPage = featuredPage;
-      final popularPage = fastRefresh ? 1 : _rotateFeedPage(_lastPopularPage);
-      _lastPopularPage = popularPage;
-      final yourMusicPage = fastRefresh ? 1 : _rotateFeedPage(_lastYourMusicPage);
-      _lastYourMusicPage = yourMusicPage;
-
-      // 1. Featured Pool: User's selected genres from onboarding / preferences
-      final List<String> featuredGenres = preferred.isNotEmpty
+      // TOP SECTIONS FIRST — exactly 2 searches, page 1, priority slot,
+      // cache bypassed. Previously this fired 3 top + ~5 secondary
+      // searches at rotated pages 2-3; every search queues in ONE slot
+      // and a page-3 search walks 3 requests, so home took ages and
+      // refresh (page 1, same queries) hit the 45-min cache and showed
+      // the same songs. Variety now comes from rotating the QUERY each
+      // load + dropping previously shown songs, not deep pages.
+      final featuredGenres = preferred.isNotEmpty
           ? preferred
           : (await _selectFeedGenres(weightedCount: 3, discoveryCount: 1));
-
-      // Queries run in parallel (searchVideosPage keeps no shared state),
-      // so rotating to deeper pages stays fast on refresh.
-      final featuredQueries = personalized.isNotEmpty
-          ? personalized.take(2).toList()
-          : featuredGenres
-              .take(2)
-              .map((g) => '${YoutubeService.queryForGenre(g)} featured hits')
-              .toList();
-      final featuredResults = await Future.wait(
-        featuredQueries.map((query) => _safeFeedSearch(
-              _youtubeService.searchVideosPage(
-                query,
-                page: featuredPage,
-                targetGenre: 'Trending',
-              ),
-              'Featured "$query"',
-            )),
-      );
-      final List<OnlineSearchResult> featuredCombined =
-          taste.rankOnline(featuredResults.expand((r) => r).toList());
-
-      // 2. Popular/Trending Pool: follows the user's genre, searches
-      // and most-listened taste (Hollywood listener -> Hollywood),
-      // never fixed to Pakistan/Bollywood unless cold start.
+      final featuredQuery = personalized.isNotEmpty
+          ? personalized[rotation % personalized.length]
+          : '${YoutubeService.queryForGenre(featuredGenres[rotation % featuredGenres.length])} featured hits';
       final trending = taste.trendingSection(preferred);
       _trendingLabel = trending.label;
-      final trendingQueries = List<String>.from(trending.queries)
-        ..shuffle(_feedRandom);
-      final popularResults = await Future.wait(
-        trendingQueries.take(1).map((query) => _safeFeedSearch(
-              _youtubeService.searchVideosPage(
-                query,
-                page: popularPage,
-                targetGenre: 'Trending',
-              ),
-              'Popular "$query"',
-            )),
-      );
-      final List<OnlineSearchResult> popularCombined = taste.rankOnline(
-          popularResults.expand((r) => r).toList(),
-          sourceBoost: 6);
+      final trendingPool = <String>{
+        ...trending.queries,
+        if (personalized.isEmpty) ..._trendingQueryVariants,
+      }.toList();
+      final popularQuery = trendingPool[rotation % trendingPool.length];
 
-      // Staged render: top sections show as soon as they land (cache
-      // makes this instant on repeat opens); lower sections fill in
-      // after, instead of the whole feed waiting on every query.
-      if (mounted && (featuredCombined.isNotEmpty || popularCombined.isNotEmpty)) {
+      final featuredRaw = await _safeFeedSearch(
+        _youtubeService.searchVideosPage(featuredQuery,
+            page: 1,
+            targetGenre: 'Trending',
+            priority: true,
+            forceRefresh: true),
+        'Featured "$featuredQuery"',
+      );
+      if (!mounted || generation != _feedGeneration) return;
+      final popularRaw = await _safeFeedSearch(
+        _youtubeService.searchVideosPage(popularQuery,
+            page: 1,
+            targetGenre: 'Trending',
+            priority: true,
+            forceRefresh: true),
+        'Popular "$popularQuery"',
+      );
+      if (!mounted || generation != _feedGeneration) return;
+
+      final featuredCombined = dedupeSameSongs(
+        _dropPreviouslyShown(
+            taste.rankOnline(featuredRaw), 8, _lastFeedOnlineIds),
+        titleOf: (t) => t.title,
+      );
+      final popularCombined = dedupeSameSongs(
+        _dropPreviouslyShown(
+            taste.rankOnline(popularRaw, sourceBoost: 6),
+            8,
+            _lastFeedOnlineIds),
+        titleOf: (t) => t.title,
+      );
+
+      if (featuredCombined.isNotEmpty || popularCombined.isNotEmpty) {
         setState(() {
           if (featuredCombined.isNotEmpty) {
             _featuredOnlinePool = featuredCombined.take(40).toList();
@@ -1161,17 +1091,22 @@ class _HomeScreenState extends State<HomeScreen>
           if (popularCombined.isNotEmpty) {
             _popularOnlinePool = popularCombined.take(40).toList();
           }
-          _onlineFeedPool =
-              taste.rankOnline([...featuredCombined, ...popularCombined])
-                  .take(80)
-                  .toList();
+          _onlineFeedPool = dedupeSameSongs(
+            taste.rankOnline([...featuredCombined, ...popularCombined]),
+            titleOf: (t) => t.title,
+          ).take(80).toList();
+          _moreForYouPool = [];
+          _moreForYouPage = 1;
+          _moreForYouQueryIndex = 0;
         });
+        _lastFeedOnlineIds = _onlineFeedPool.map((t) => t.id).toSet();
       }
 
+      // SECONDARY sections: one extra genre search (rotating genre,
+      // cache allowed) + conditional because/top-genre. New Releases
+      // reuses the popular pool re-ranked instead of another search.
       Future<void> loadSecondaryPools() async {
-        // 3. Your Music Pool: genres shuffled before picking, so different
-        // genres are queried on every refresh
-        final Set<String> topGenres = {
+        final topGenres = <String>{
           ...taste.topGenres.take(3).map((e) => e.key),
           ...preferred,
           'Coke Studio',
@@ -1180,43 +1115,29 @@ class _HomeScreenState extends State<HomeScreen>
           'Sufi',
           'Punjabi',
           'Indie',
-        };
-        final shuffledTopGenres = topGenres.toList()..shuffle(_feedRandom);
-        final yourMusicResults = await Future.wait(
-          shuffledTopGenres.take(2).map((genre) => _safeFeedSearch(
-                _youtubeService.searchVideosPage(
-                  YoutubeService.queryForGenre(genre),
-                  page: yourMusicPage,
-                  targetGenre: genre,
-                ),
-                'Your Music "$genre"',
-              )),
+        }.toList();
+        final genre = topGenres[rotation % topGenres.length];
+        final yourMusicRaw = await _safeFeedSearch(
+          _youtubeService.searchVideosPage(
+              YoutubeService.queryForGenre(genre),
+              page: 1,
+              targetGenre: genre),
+          'Your Music "$genre"',
         );
-        final List<OnlineSearchResult> yourMusicCombined =
-            taste.rankOnline(yourMusicResults.expand((r) => r).toList());
-
-        // 4. New Releases: latest songs, taste-ranked on top.
-        final newReleaseResults = await Future.wait(
-          const [
-            'new Pakistani songs 2026 latest release',
-          ].map((query) => _safeFeedSearch(
-                _youtubeService.searchVideosPage(query,
-                    page: popularPage, targetGenre: 'Trending'),
-                'New Releases "$query"',
-              )),
+        if (!mounted || generation != _feedGeneration) return;
+        final yourMusicCombined = dedupeSameSongs(
+          _dropPreviouslyShown(
+              taste.rankOnline(yourMusicRaw), 10, _lastFeedOnlineIds),
+          titleOf: (t) => t.title,
         );
-        final newReleasesCombined = taste.rankOnline(
-            newReleaseResults.expand((r) => r).toList(),
-            sourceBoost: 8);
 
-        // 5. Because you listened to X / Your Top Genre (profile only).
         final becauseArtist = taste.becauseArtist;
         final becauseResults = becauseArtist == null
             ? <OnlineSearchResult>[]
             : await _safeFeedSearch(
                 _youtubeService.searchVideosPage(
                     '$becauseArtist songs similar artists',
-                    page: featuredPage,
+                    page: 1,
                     targetGenre: 'Trending'),
                 'Because "$becauseArtist"',
               );
@@ -1226,62 +1147,50 @@ class _HomeScreenState extends State<HomeScreen>
             : await _safeFeedSearch(
                 _youtubeService.searchVideosPage(
                     YoutubeService.queryForGenre(topGenre),
-                    page: yourMusicPage,
+                    page: 1,
                     targetGenre: topGenre),
                 'Top Genre "$topGenre"',
               );
+        if (!mounted || generation != _feedGeneration) return;
 
-        // Drop songs the previous refresh already showed, so every refresh
-        // is visibly new even when YouTube re-ranks and repeats a few videos.
-        final freshFeatured =
-            _dropPreviouslyShown(featuredCombined, 15, _lastFeedOnlineIds);
-        final freshPopular =
-            _dropPreviouslyShown(popularCombined, 15, _lastFeedOnlineIds);
-        final freshYourMusic =
-            _dropPreviouslyShown(yourMusicCombined, 20, _lastFeedOnlineIds);
-
-        final fullPool = taste.rankOnline([
-          ...freshFeatured,
-          ...freshPopular,
-          ...freshYourMusic,
-        ]);
-
-        if (mounted) {
-          setState(() {
-            _featuredOnlinePool = freshFeatured.take(40).toList();
-            _popularOnlinePool = freshPopular.take(40).toList();
-            _yourMusicOnlinePool = freshYourMusic.take(60).toList();
-            _onlineFeedPool = fullPool.take(80).toList();
-            _newReleasesPool =
-                _dropPreviouslyShown(newReleasesCombined, 12, _lastFeedOnlineIds)
-                    .take(30)
-                    .toList();
-            _becausePool = taste.rankOnline(becauseResults).take(24).toList();
-            _becauseArtist = becauseArtist;
-            _topGenrePool = taste.rankOnline(topGenreResults).take(24).toList();
-            _topGenreLabel = topGenre;
-            _moreForYouPool = [];
-            _moreForYouPage = 1;
-          });
-          _lastFeedOnlineIds = fullPool.map((t) => t.id).toSet();
-        }
+        setState(() {
+          if (yourMusicCombined.isNotEmpty) {
+            _yourMusicOnlinePool = yourMusicCombined.take(60).toList();
+            _onlineFeedPool = dedupeSameSongs(
+              taste.rankOnline(
+                  [..._featuredOnlinePool, ..._popularOnlinePool, ...yourMusicCombined]),
+              titleOf: (t) => t.title,
+            ).take(80).toList();
+          }
+          _newReleasesPool = _dropPreviouslyShown(
+                  taste.rankOnline(popularRaw, sourceBoost: 8),
+                  8,
+                  _lastFeedOnlineIds)
+              .take(30)
+              .toList();
+          _becausePool = taste.rankOnline(becauseResults).take(24).toList();
+          _becauseArtist = becauseArtist;
+          _topGenrePool = taste.rankOnline(topGenreResults).take(24).toList();
+          _topGenreLabel = topGenre;
+        });
+        _lastFeedOnlineIds = _onlineFeedPool.map((t) => t.id).toSet();
         try {
           final prefs = await SharedPreferences.getInstance();
-          await prefs.setInt(
-              _prefKeyLastOnlineFeedRefresh, DateTime.now().millisecondsSinceEpoch);
+          await prefs.setInt(_prefKeyLastOnlineFeedRefresh,
+              DateTime.now().millisecondsSinceEpoch);
         } catch (_) {}
       }
 
       if (fastRefresh) {
-        // Complete pull-to-refresh immediately after top sections update;
-        // populate lower sections in the background.
+        // Pull-to-refresh completes as soon as the top sections land.
         unawaited(loadSecondaryPools());
       } else {
         await loadSecondaryPools();
       }
     } catch (e, st) {
       debugPrint('HomeScreen: _loadOnlineFeedPool error: $e\n$st');
-      // Graceful silent degradation on network / YouTube error
+    } finally {
+      if (generation == _feedGeneration) _isLoadingFeed = false;
     }
   }
 
@@ -1295,7 +1204,7 @@ class _HomeScreenState extends State<HomeScreen>
     final now = DateTime.now();
     if (_lastLoadMoreForYouAt != null &&
         now.difference(_lastLoadMoreForYouAt!) <
-            const Duration(milliseconds: 2500)) {
+            const Duration(milliseconds: 1500)) {
       return;
     }
     _lastLoadMoreForYouAt = now;
@@ -1312,30 +1221,47 @@ class _HomeScreenState extends State<HomeScreen>
               'Coke Studio Pakistan hit songs',
               'latest Punjabi hit songs',
               'Bollywood romantic hit songs',
+              'Punjabi new songs 2026 hits',
+              'Coke Studio new season songs',
             ];
-      _moreForYouPage++;
-      final query = effective[_moreForYouQueryIndex % effective.length];
-      _moreForYouQueryIndex++;
-      final results = await _safeFeedSearch(
-        _youtubeService.searchVideosPage(query,
-            page: _moreForYouPage, targetGenre: 'Trending'),
-        'MoreForYou "$query"',
-      );
-      if (!mounted) return;
-      final existing = {
-        ..._moreForYouPool.map((t) => t.id),
-        ..._onlineFeedPool.map((t) => t.id),
-      };
-      final fresh = dedupeSameSongs(
-        taste
-            .rankOnline(results, sourceBoost: 3)
-            .where((t) => !existing.contains(t.id))
-            .toList(),
-        titleOf: (t) => t.title,
-        avoidTitles: _moreForYouPool.reversed.take(60).map((t) => t.title).toList(),
-      );
-      if (fresh.isNotEmpty) {
-        setState(() => _moreForYouPool = [..._moreForYouPool, ...fresh]);
+      // A page of pure duplicates used to end the tail silently: no new
+      // content = no more scroll events = feed stuck (Search kept going
+      // because it retries). Walk up to 3 query/page combos, paced.
+      for (var attempt = 0; attempt < 3; attempt++) {
+        _moreForYouPage++;
+        final query = effective[_moreForYouQueryIndex % effective.length];
+        _moreForYouQueryIndex++;
+        final results = await _safeFeedSearch(
+          _youtubeService.searchVideosPage(query,
+              page: _moreForYouPage,
+              targetGenre: 'Trending',
+              priority: true),
+          'MoreForYou "$query"',
+        );
+        if (!mounted) return;
+        final existing = {
+          ..._moreForYouPool.map((t) => t.id),
+          ..._onlineFeedPool.map((t) => t.id),
+          ..._featuredOnlinePool.map((t) => t.id),
+          ..._popularOnlinePool.map((t) => t.id),
+          ..._yourMusicOnlinePool.map((t) => t.id),
+        };
+        final fresh = dedupeSameSongs(
+          taste
+              .rankOnline(results, sourceBoost: 3)
+              .where((t) => !existing.contains(t.id))
+              .toList(),
+          titleOf: (t) => t.title,
+          avoidTitles: [
+            ..._moreForYouPool.reversed.take(60).map((t) => t.title),
+            ..._onlineFeedPool.take(40).map((t) => t.title),
+          ],
+        );
+        if (fresh.isNotEmpty) {
+          setState(() => _moreForYouPool = [..._moreForYouPool, ...fresh]);
+          break;
+        }
+        await Future.delayed(const Duration(milliseconds: 600));
       }
     } catch (_) {
     } finally {
@@ -1473,22 +1399,25 @@ class _HomeScreenState extends State<HomeScreen>
     });
     try {
       final List<String> chosenGenres = await _selectFeedGenres(
-        weightedCount: 4,
-        discoveryCount: 2,
+        weightedCount: 3,
+        discoveryCount: 1,
       );
       debugPrint('DEBUG: [HomeScreen] _loadMixes selected genres: $chosenGenres');
 
-      // Mixes rotate to a different result page than last refresh, so the
-      // same genre gives different songs instead of the same top 12.
-      final mixPage = _rotateFeedPage(_lastMixPage);
-      _lastMixPage = mixPage;
+      // Page 1 only: rotated deep pages walk multiple requests through
+      // the single search slot and timed out empty. Genre selection
+      // already rotates, which varies the mixes.
+      const mixPage = 1;
 
       Future<_OnlineMix?> loadGenre(String genre) async {
         try {
-          final results = await _youtubeService
-              .searchVideosPage(YoutubeService.queryForGenre(genre),
-                  page: mixPage, targetGenre: genre)
-              .timeout(const Duration(seconds: 20), onTimeout: () => []);
+          final results = await _safeFeedSearch(
+            _youtubeService.searchVideosPage(
+                YoutubeService.queryForGenre(genre),
+                page: mixPage,
+                targetGenre: genre),
+            'Mix "$genre"',
+          );
 
           final filteredTracks = results.where((track) {
             final dur = track.duration?.trim() ?? '';
@@ -1527,14 +1456,12 @@ class _HomeScreenState extends State<HomeScreen>
         return null;
       }
 
-      // Load genres in batches of 2 (matches the search slot limit) and
-      // show each batch as it lands, instead of firing all 6 searches at
-      // once and rebuilding the whole section in one frame.
+      // One genre at a time (searches serialize in one slot anyway),
+      // each mix shown as soon as it lands.
       final List<_OnlineMix> loaded = [];
-      for (var i = 0; i < chosenGenres.length; i += 2) {
-        final batch = chosenGenres.skip(i).take(2);
-        final batchResults = await Future.wait(batch.map(loadGenre));
-        loaded.addAll(batchResults.whereType<_OnlineMix>());
+      for (final genre in chosenGenres) {
+        final mix = await loadGenre(genre);
+        if (mix != null) loaded.add(mix);
         if (mounted && loaded.isNotEmpty) {
           setState(() => _mixes = List.of(loaded));
         }
@@ -1601,25 +1528,20 @@ class _HomeScreenState extends State<HomeScreen>
     }
 
     try {
-      // Singles rotate to a different result page than last refresh, so
-      // the Online tab shows new songs instead of the same top results.
-      final page = _rotateFeedPage(_lastSinglesPage);
-      _lastSinglesPage = page;
-
-      var results = await _youtubeService
-          .searchVideosPage(_singlesQuery(),
-              page: page, targetGenre: _selectedSinglesGenre)
-          .timeout(const Duration(seconds: 20), onTimeout: () => []);
+      // Page 1, priority slot: rotated deep pages queued behind the
+      // home feed and timed out, leaving Singles blank. Freshness on
+      // refresh = cache bypass + previously-shown songs dropped below;
+      // scroll pagination continues from page 2.
+      const page = 1;
+      var results = await _safeFeedSearch(
+        _youtubeService.searchVideosPage(_singlesQuery(),
+            page: page,
+            targetGenre: _selectedSinglesGenre,
+            priority: true,
+            forceRefresh: refresh),
+        'Singles',
+      );
       var effectivePage = page;
-      if (results.isEmpty && page != 1) {
-        // Rotated deep page came back empty (continuation walk
-        // failed / timed out): page 1 is cached and reliable.
-        results = await _youtubeService
-            .searchVideosPage(_singlesQuery(),
-                page: 1, targetGenre: _selectedSinglesGenre)
-            .timeout(const Duration(seconds: 20), onTimeout: () => []);
-        effectivePage = 1;
-      }
       if (results.isEmpty) {
         // Still nothing from search: seed from the feed pools the
         // user can already see, instead of "No singles available"
@@ -1677,10 +1599,13 @@ class _HomeScreenState extends State<HomeScreen>
       // instead of stopping the feed.
       for (var attempt = 0; attempt < 2; attempt++) {
         final page = _singlesPage + 1;
-        final more = await _youtubeService
-            .searchVideosPage(_singlesQuery(),
-                page: page, targetGenre: _selectedSinglesGenre)
-            .timeout(const Duration(seconds: 20), onTimeout: () => []);
+        final more = await _safeFeedSearch(
+          _youtubeService.searchVideosPage(_singlesQuery(),
+              page: page,
+              targetGenre: _selectedSinglesGenre,
+              priority: true),
+          'Singles more',
+        );
         if (!mounted) return;
         final existingIds = _singles.map((s) => s.id).toSet();
         final filtered = dedupeSameSongs(
@@ -1721,12 +1646,11 @@ class _HomeScreenState extends State<HomeScreen>
         try {
           final genres = await _selectFeedGenres();
           final g = genres.isNotEmpty ? genres.first : 'trending';
-          final shufflePage = _rotateFeedPage(_lastShufflePage);
-          _lastShufflePage = shufflePage;
-          final extra = await _youtubeService
-              .searchVideosPage(YoutubeService.queryForGenre(g),
-                  page: shufflePage, targetGenre: g)
-              .timeout(const Duration(seconds: 6), onTimeout: () => []);
+          final extra = await _safeFeedSearch(
+            _youtubeService.searchVideosPage(YoutubeService.queryForGenre(g),
+                page: 1, targetGenre: g, priority: true),
+            'Shuffle "$g"',
+          );
           for (final t in extra) {
             if (t.id.isNotEmpty) uniqueMap[t.id] = t;
           }
@@ -1843,11 +1767,11 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   void _loadOnlineTabIfNeeded() {
-    if (_mixes.isEmpty && !_isMixesLoading) {
-      _loadMixes();
-    }
     if (_singles.isEmpty && !_isSinglesLoading) {
       _loadSingles();
+    }
+    if (_mixes.isEmpty && !_isMixesLoading) {
+      _loadMixes();
     }
     if (_topTracks.isEmpty && !_isTopTracksLoading) {
       _loadTopTracks();

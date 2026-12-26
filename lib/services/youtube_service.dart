@@ -239,9 +239,9 @@ class YoutubeService {
     Future<T> Function(CancelToken? cancelToken) run, {
     bool priority = false,
   }) async {
-    if (!priority) {
-      await _waitForStreamGate();
-    }
+    // Priority only jumps the SEARCH queue; it never jumps ahead of a
+    // stream resolve. Playback pacing/cooldown stays untouched.
+    await _waitForStreamGate();
     await _acquireSearchSlot(priority: priority);
     if (!priority && _streamResolving > 0) {
       _releaseSearchSlot();
@@ -340,10 +340,12 @@ class YoutubeService {
 
   Future<List<OnlineSearchResult>> _cachedSearch(
     String key,
-    Future<List<OnlineSearchResult>> Function() fetch,
-  ) async {
+    Future<List<OnlineSearchResult>> Function() fetch, {
+    bool forceRefresh = false,
+  }) async {
     await _ensureNetProfileLoaded();
     await _ensureDiskCacheLoaded();
+    if (forceRefresh) return _dedupedFetch(key, fetch);
     final cached = _searchCache[key];
     if (cached != null) {
       final age = DateTime.now().difference(cached.fetchedAt);
@@ -627,8 +629,10 @@ class YoutubeService {
     String query, {
     String? targetGenre,
     bool isManualSearch = false,
+    bool priority = false,
   }) {
-    return _withSearchSlot(priority: isManualSearch, (cancelToken) async {
+    return _withSearchSlot(
+        priority: isManualSearch || priority, (cancelToken) async {
       final fetchSw = Stopwatch()..start();
 
       try {
@@ -648,7 +652,7 @@ class YoutubeService {
           usedInnertube: true,
         );
       } catch (e) {
-        if (_isCancelledError(e) || (!isManualSearch && _streamResolving > 0)) {
+        if (_isCancelledError(e) || (!isManualSearch && !priority && _streamResolving > 0)) {
           return const _SearchOutcome([], usedInnertube: true);
         }
         _noteNetFailure(e);
@@ -656,7 +660,7 @@ class YoutubeService {
             'YoutubeService: Innertube search failed (${e.runtimeType}), falling back to HTML');
       }
 
-      if (!isManualSearch && _streamResolving > 0) {
+      if (!isManualSearch && !priority && _streamResolving > 0) {
         return const _SearchOutcome([], usedInnertube: false);
       }
       final videos = await _yt.search.search(query).timeout(_attemptTimeout);
@@ -679,12 +683,16 @@ class YoutubeService {
     String query, {
     String? targetGenre,
     bool isManualSearch = false,
+    bool priority = false,
+    bool forceRefresh = false,
   }) async {
     if (!isManualSearch) {
       return _cachedSearch(
         _cacheKey(query, targetGenre, 1),
-        () async =>
-            (await _fetchFirstPage(query, targetGenre: targetGenre)).results,
+        () async => (await _fetchFirstPage(query,
+                targetGenre: targetGenre, priority: priority))
+            .results,
+        forceRefresh: forceRefresh,
       );
     }
     try {
@@ -765,17 +773,24 @@ class YoutubeService {
     int page = 1,
     String? targetGenre,
     bool isManualSearch = false,
+    bool priority = false,
+    bool forceRefresh = false,
   }) {
     if (page <= 1) {
       return searchVideos(query,
-          targetGenre: targetGenre, isManualSearch: isManualSearch);
+          targetGenre: targetGenre,
+          isManualSearch: isManualSearch,
+          priority: priority,
+          forceRefresh: forceRefresh);
     }
     return _cachedSearch(
       '${isManualSearch ? 'manual|' : ''}${_cacheKey(query, targetGenre, page)}',
       () => _fetchPage(query,
           page: page,
           targetGenre: targetGenre,
-          isManualSearch: isManualSearch),
+          isManualSearch: isManualSearch,
+          priority: priority),
+      forceRefresh: forceRefresh,
     );
   }
 
@@ -784,14 +799,17 @@ class YoutubeService {
     required int page,
     String? targetGenre,
     bool isManualSearch = false,
+    bool priority = false,
   }) async {
     final tokenKey = _cacheKey(query, targetGenre, 0);
     final knownToken = _pageTokens[tokenKey]?[page];
     if (knownToken != null && knownToken.isNotEmpty) {
       try {
-        final result = await _withSearchSlot((ct) => _innertube
-            .nextPage(knownToken, cancelToken: ct)
-            .timeout(_attemptTimeout));
+        final result = await _withSearchSlot(
+            (ct) => _innertube
+                .nextPage(knownToken, cancelToken: ct)
+                .timeout(_attemptTimeout),
+            priority: priority);
         if (result.continuationToken != null) {
           (_pageTokens[tokenKey] ??= {})[page + 1] =
               result.continuationToken!;
@@ -811,7 +829,9 @@ class YoutubeService {
 
     try {
       final outcome = await _fetchFirstPage(query,
-          targetGenre: targetGenre, isManualSearch: isManualSearch);
+          targetGenre: targetGenre,
+          isManualSearch: isManualSearch,
+          priority: priority);
       if (outcome.results.isEmpty) return [];
       var token = outcome.innertubeToken;
       if (token != null) (_pageTokens[tokenKey] ??= {})[2] = token;
@@ -821,7 +841,8 @@ class YoutubeService {
         var step = 1;
         while (step < page && list != null) {
           final next = await _withSearchSlot(
-              (_) => list!.nextPage().timeout(_attemptTimeout));
+              (_) => list!.nextPage().timeout(_attemptTimeout),
+              priority: priority);
           if (next == null) break;
           list = next;
           mapped = _mapVideos(list,
@@ -835,9 +856,11 @@ class YoutubeService {
         var mapped = outcome.results;
         var step = 1;
         while (step < page && token != null && token.isNotEmpty) {
-          final current = await _withSearchSlot((ct) => _innertube
-              .nextPage(token!, cancelToken: ct)
-              .timeout(_attemptTimeout));
+          final current = await _withSearchSlot(
+              (ct) => _innertube
+                  .nextPage(token!, cancelToken: ct)
+                  .timeout(_attemptTimeout),
+              priority: priority);
           token = current.continuationToken;
           if (token != null) {
             (_pageTokens[tokenKey] ??= {})[step + 2] = token;
