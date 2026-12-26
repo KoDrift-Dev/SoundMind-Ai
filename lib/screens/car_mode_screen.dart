@@ -273,15 +273,7 @@ class _CarModeScreenState extends State<CarModeScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
-                width: 48,
-                height: 5,
-                margin: const EdgeInsets.symmetric(vertical: 14),
-                decoration: BoxDecoration(
-                  color: theme.textSecondary.withValues(alpha: 0.3),
-                  borderRadius: BorderRadius.circular(3),
-                ),
-              ),
+              const SizedBox(height: 6),
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 24,

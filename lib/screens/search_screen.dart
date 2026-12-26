@@ -368,6 +368,7 @@ class _SearchScreenState extends State<SearchScreen>
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
+      showDragHandle: false, // custom handle inside; avoid double handle
       barrierColor: Colors.black.withValues(alpha: 0.65),
       builder: (ctx) => _VoiceSearchModal(
         speech: _speech,

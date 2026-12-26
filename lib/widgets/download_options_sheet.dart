@@ -32,6 +32,7 @@ class DownloadOptionsSheet extends StatefulWidget {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
+      showDragHandle: false, // custom handle inside; avoid double handle
       builder: (ctx) => DownloadOptionsSheet(
         track: track,
         accentColor: accentColor,

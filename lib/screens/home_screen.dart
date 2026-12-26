@@ -4422,6 +4422,7 @@ void _showMixDetailSheet({
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
     enableDrag: true,
+    showDragHandle: false, // custom handle inside; avoid double handle
     builder: (ctx) {
       return DraggableScrollableSheet(
         initialChildSize: 0.74,
