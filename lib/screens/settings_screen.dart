@@ -12,6 +12,7 @@ import '../core/constants/app_strings.dart';
 import '../core/constants/app_typography.dart';
 import '../core/theme/section_accents.dart';
 import '../core/widgets/themed_icon.dart';
+import '../core/widgets/section_header.dart';
 import '../models/storage_insights.dart';
 import '../repositories/audio_repository.dart';
 import '../services/audio_scanner_service.dart';
@@ -1764,19 +1765,23 @@ class _SettingsSectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
+    final icon = switch (title) {
+      'Profile' => Icons.person_rounded,
+      'Appearance' => Icons.palette_rounded,
+      'Music Preferences & Audio' => Icons.graphic_eq_rounded,
+      'Downloads & Audio Quality' => Icons.download_rounded,
+      'Storage & Cache' => Icons.storage_rounded,
+      'Library & Database' => Icons.library_music_rounded,
+      'System & Permissions' => Icons.shield_rounded,
+      'About' => Icons.info_rounded,
+      _ => Icons.tune_rounded,
+    };
     return Padding(
-      padding: const EdgeInsets.only(left: 4, bottom: 8, top: 20),
+      padding: const EdgeInsets.only(left: 2, bottom: 10, top: 22),
       child: Row(
         children: [
-          Container(
-            width: 3,
-            height: 11,
-            margin: const EdgeInsets.only(right: 7),
-            decoration: BoxDecoration(
-              color: accentColor,
-              borderRadius: BorderRadius.circular(1.5),
-            ),
-          ),
+          PremiumSectionIcon(icon: icon, accentColor: accentColor, size: 30),
+          const SizedBox(width: 10),
           Text(
             title.toUpperCase(),
             style: TextStyle(

@@ -33,6 +33,7 @@ import '../widgets/online_section_error_widget.dart';
 import '../widgets/track_action_menu.dart';
 import '../widgets/audio_permission_flow.dart';
 import '../core/widgets/user_avatar.dart';
+import '../core/widgets/section_header.dart';
 import '../widgets/avatar_picker_sheet.dart';
 import 'search_screen.dart';
 
@@ -3330,24 +3331,16 @@ class _HomeBody extends StatelessWidget {
             label: 'For You',
             icon: Icons.auto_awesome_rounded,
             accentColor: accentColor,
-            onSeeAll: () {
-              if (activeTracks.isEmpty) {
-                SearchScreen.switchToOnlineMode();
-                onNavigateToSearch();
-              } else {
-                _showOnlineOfflineModePicker(
-                  context: context,
-                  title: 'Featured Music',
-                  subtitle: 'Select whether to browse offline library or search online',
-                  accentColor: accentColor,
-                  onOfflineSelected: () => onNavigateToLibrary('All Songs'),
-                  onOnlineSelected: () {
-                    SearchScreen.switchToOnlineMode();
-                    onNavigateToSearch();
-                  },
-                );
-              }
-            },
+            actionLabel: 'Play All',
+            actionIcon: Icons.play_arrow_rounded,
+            onAction: () => _playSectionItems(
+              context,
+              featuredItems,
+              shuffle: false,
+              accentColor: accentColor,
+              youtubeService: youtubeService,
+              onPlaySelected: onPlaySelected,
+            ),
           ),
           const SizedBox(height: 14),
           _HeroCarousel(
@@ -3366,20 +3359,16 @@ class _HomeBody extends StatelessWidget {
             label: 'Trending Now',
             icon: Icons.trending_up_rounded,
             accentColor: accentColor,
-            onSeeAll: () {
-              if (activeTracks.isEmpty) {
-                onSwitchToOnline();
-              } else {
-                _showOnlineOfflineModePicker(
-                  context: context,
-                  title: 'Popular Songs',
-                  subtitle: 'Select whether to view offline songs or online trending',
-                  accentColor: accentColor,
-                  onOfflineSelected: onSwitchToOffline,
-                  onOnlineSelected: onSwitchToOnline,
-                );
-              }
-            },
+            actionLabel: 'Shuffle All',
+            actionIcon: Icons.shuffle_rounded,
+            onAction: () => _playSectionItems(
+              context,
+              popularItems,
+              shuffle: true,
+              accentColor: accentColor,
+              youtubeService: youtubeService,
+              onPlaySelected: onPlaySelected,
+            ),
           ),
           const SizedBox(height: 14),
           _PopularSongsStrip(
@@ -3398,6 +3387,16 @@ class _HomeBody extends StatelessWidget {
             label: 'New Releases',
             icon: Icons.new_releases_rounded,
             accentColor: accentColor,
+            actionLabel: 'Play All',
+            actionIcon: Icons.play_arrow_rounded,
+            onAction: () => _playSectionItems(
+              context,
+              newReleaseItems,
+              shuffle: false,
+              accentColor: accentColor,
+              youtubeService: youtubeService,
+              onPlaySelected: onPlaySelected,
+            ),
           ),
           const SizedBox(height: 14),
           _PopularSongsStrip(
@@ -3433,6 +3432,16 @@ class _HomeBody extends StatelessWidget {
             label: 'Your Music',
             icon: Icons.library_music_rounded,
             accentColor: accentColor,
+            actionLabel: 'Shuffle All',
+            actionIcon: Icons.shuffle_rounded,
+            onAction: () => _playSectionItems(
+              context,
+              musicItems,
+              shuffle: true,
+              accentColor: accentColor,
+              youtubeService: youtubeService,
+              onPlaySelected: onPlaySelected,
+            ),
           ),
           const SizedBox(height: 14),
           _MusicListSection(
@@ -3450,6 +3459,16 @@ class _HomeBody extends StatelessWidget {
             label: 'Because you listened to $becauseArtist',
             icon: Icons.favorite_rounded,
             accentColor: accentColor,
+            actionLabel: 'Play All',
+            actionIcon: Icons.play_arrow_rounded,
+            onAction: () => _playSectionItems(
+              context,
+              becauseItems,
+              shuffle: false,
+              accentColor: accentColor,
+              youtubeService: youtubeService,
+              onPlaySelected: onPlaySelected,
+            ),
           ),
           const SizedBox(height: 14),
           _PopularSongsStrip(
@@ -3467,6 +3486,16 @@ class _HomeBody extends StatelessWidget {
             label: 'Your Top Genre · $topGenreLabel',
             icon: Icons.emoji_events_rounded,
             accentColor: accentColor,
+            actionLabel: 'Shuffle All',
+            actionIcon: Icons.shuffle_rounded,
+            onAction: () => _playSectionItems(
+              context,
+              topGenreItems,
+              shuffle: true,
+              accentColor: accentColor,
+              youtubeService: youtubeService,
+              onPlaySelected: onPlaySelected,
+            ),
           ),
           const SizedBox(height: 14),
           _PopularSongsStrip(
@@ -3485,6 +3514,18 @@ class _HomeBody extends StatelessWidget {
             label: 'More For You',
             icon: Icons.all_inclusive_rounded,
             accentColor: accentColor,
+            actionLabel: moreForYouItems.isEmpty ? null : 'Play All',
+            actionIcon: Icons.play_arrow_rounded,
+            onAction: moreForYouItems.isEmpty
+                ? null
+                : () => _playSectionItems(
+                      context,
+                      moreForYouItems,
+                      shuffle: false,
+                      accentColor: accentColor,
+                      youtubeService: youtubeService,
+                      onPlaySelected: onPlaySelected,
+                    ),
           ),
           const SizedBox(height: 14),
           if (moreForYouItems.isNotEmpty)
@@ -3600,16 +3641,16 @@ class _OfflineView extends StatelessWidget {
             label: 'Popular Songs',
             icon: Icons.trending_up_rounded,
             accentColor: accentColor,
-            onSeeAll: () {
-              _showOnlineOfflineModePicker(
-                context: context,
-                title: 'Popular Songs',
-                subtitle: 'Select whether to view offline songs or online trending',
-                accentColor: accentColor,
-                onOfflineSelected: onSwitchToOffline,
-                onOnlineSelected: onSwitchToOnline,
-              );
-            },
+            actionLabel: 'Shuffle All',
+            actionIcon: Icons.shuffle_rounded,
+            onAction: () => _playSectionItems(
+              context,
+              popularItems,
+              shuffle: true,
+              accentColor: accentColor,
+              youtubeService: YoutubeService.instance,
+              onPlaySelected: onPlaySelected,
+            ),
           ),
           const SizedBox(height: 14),
           _PopularSongsStrip(
@@ -3646,6 +3687,16 @@ class _OfflineView extends StatelessWidget {
             label: 'Your Music',
             icon: Icons.library_music_rounded,
             accentColor: accentColor,
+            actionLabel: 'Shuffle All',
+            actionIcon: Icons.shuffle_rounded,
+            onAction: () => _playSectionItems(
+              context,
+              listTracks.map((t) => _HomeFeedItem.local(t)).toList(),
+              shuffle: true,
+              accentColor: accentColor,
+              youtubeService: YoutubeService.instance,
+              onPlaySelected: onPlaySelected,
+            ),
           ),
           const SizedBox(height: 14),
           _MusicListSection(
@@ -3763,6 +3814,20 @@ class _OnlineView extends StatelessWidget {
           icon: Icons.local_fire_department_rounded,
           accentColor: onlineAccent,
           isDark: isDark,
+          actionLabel: trendingTracks.isEmpty ? null : 'Play All',
+          actionIcon: Icons.play_arrow_rounded,
+          onAction: trendingTracks.isEmpty
+              ? null
+              : () => _playSectionItems(
+                    context,
+                    trendingTracks
+                        .map((t) => _HomeFeedItem.online(t))
+                        .toList(),
+                    shuffle: false,
+                    accentColor: onlineAccent,
+                    youtubeService: youtubeService,
+                    onPlaySelected: onPlaySelected,
+                  ),
         ),
         const SizedBox(height: 12),
         if (trendingTracks.isNotEmpty)
@@ -3790,6 +3855,9 @@ class _OnlineView extends StatelessWidget {
           icon: Icons.album_rounded,
           accentColor: onlineAccent,
           isDark: isDark,
+          actionLabel: 'Shuffle All',
+          actionIcon: Icons.shuffle_rounded,
+          onAction: onShuffleAll,
         ),
         const SizedBox(height: 12),
         if (mixesError != null)
@@ -3819,6 +3887,18 @@ class _OnlineView extends StatelessWidget {
           icon: Icons.music_note_rounded,
           accentColor: onlineAccent,
           isDark: isDark,
+          actionLabel: singles.isEmpty ? null : 'Shuffle All',
+          actionIcon: Icons.shuffle_rounded,
+          onAction: singles.isEmpty
+              ? null
+              : () => _playSectionItems(
+                    context,
+                    singles.map((t) => _HomeFeedItem.online(t)).toList(),
+                    shuffle: true,
+                    accentColor: onlineAccent,
+                    youtubeService: youtubeService,
+                    onPlaySelected: onPlaySelected,
+                  ),
         ),
         const SizedBox(height: 12),
         SizedBox(
@@ -4060,12 +4140,18 @@ class _OnlineSectionHeader extends StatelessWidget {
   final IconData icon;
   final Color accentColor;
   final bool isDark;
+  final String? actionLabel;
+  final IconData? actionIcon;
+  final VoidCallback? onAction;
 
   const _OnlineSectionHeader({
     required this.label,
     required this.icon,
     required this.accentColor,
     required this.isDark,
+    this.actionLabel,
+    this.actionIcon,
+    this.onAction,
   });
 
   @override
@@ -4074,26 +4160,31 @@ class _OnlineSectionHeader extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: Row(
         children: [
-          Container(
-            width: 28,
-            height: 28,
-            decoration: BoxDecoration(
-              color: accentColor.withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(icon, color: accentColor, size: 15),
-          ),
-          const SizedBox(width: 10),
-          Text(
-            label,
-            style: TextStyle(
-              fontFamily: AppTypography.displayFont,
-              fontSize: 17,
-              fontWeight: FontWeight.w800,
-              color: isDark ? Colors.white : const Color(0xFF0F172A),
-              letterSpacing: -0.3,
+          PremiumSectionIcon(icon: icon, accentColor: accentColor),
+          const SizedBox(width: 11),
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: AppTypography.displayFont,
+                fontSize: 17,
+                fontWeight: FontWeight.w800,
+                color: isDark ? Colors.white : const Color(0xFF0F172A),
+                letterSpacing: -0.3,
+              ),
             ),
           ),
+          if (onAction != null && actionLabel != null) ...[
+            const SizedBox(width: 10),
+            PremiumSectionAction(
+              label: actionLabel!,
+              icon: actionIcon ?? Icons.arrow_forward_ios_rounded,
+              accentColor: accentColor,
+              onTap: onAction!,
+            ),
+          ],
         ],
       ),
     );
@@ -5677,333 +5768,138 @@ class _ScanProgressBanner extends StatelessWidget {
 
 // ─────────────────────────── Section Label ───────────────────────────
 
+/// Play All / Shuffle All for a home section.
+///
+/// Playback pacing is untouched: the first track plays through the
+/// existing path (local queue or OnlinePlaybackHelper) and at most
+/// the next 3 online tracks are resolved in the background, one at a
+/// time — exactly like the existing mix/shuffle queue continuation.
+/// No parallel resolves, no extra bursts.
+void _playSectionItems(
+  BuildContext context,
+  List<_HomeFeedItem> items, {
+  required bool shuffle,
+  required Color accentColor,
+  required YoutubeService youtubeService,
+  required void Function(List<Track>, int) onPlaySelected,
+}) {
+  if (items.isEmpty) return;
+  final ordered = List<_HomeFeedItem>.from(items);
+  if (shuffle) ordered.shuffle();
+
+  // Pure local section: hand the whole list over as one queue.
+  if (ordered.every((item) => !item.isOnline && item.localTrack != null)) {
+    onPlaySelected(ordered.map((item) => item.localTrack!).toList(), 0);
+    return;
+  }
+
+  final first = ordered.first;
+  if (first.isOnline && first.onlineTrack != null) {
+    OnlinePlaybackHelper.playOnlineTrack(
+      context,
+      first.onlineTrack!,
+      youtubeService,
+      onPlaySelected,
+      accentColor,
+    );
+  } else if (first.localTrack != null) {
+    onPlaySelected([first.localTrack!], 0);
+  } else {
+    return;
+  }
+
+  // Queue continuation: locals go straight in, online tracks resolve
+  // sequentially in the background (max 3, paced like mixes).
+  Future.microtask(() async {
+    var onlineQueued = 0;
+    for (final item in ordered.skip(1)) {
+      try {
+        if (!item.isOnline && item.localTrack != null) {
+          await AudioPlayerService.instance.addToQueue(item.localTrack!);
+        } else if (item.onlineTrack != null && onlineQueued < 3) {
+          onlineQueued++;
+          final online = item.onlineTrack!;
+          final streamUrl = await youtubeService.getAudioStreamUrl(
+            online.id,
+            background: true,
+          );
+          if (streamUrl != null && streamUrl.isNotEmpty) {
+            await AudioPlayerService.instance.addToQueue(
+              Track(
+                onlineId: online.id,
+                filePath: streamUrl,
+                title: online.title,
+                artist: online.artist,
+                album: online.album,
+                artUrl: online.thumbnailUrl ?? '',
+                isMusic: true,
+                isResolving: false,
+              ),
+            );
+          }
+        }
+      } catch (_) {}
+    }
+  });
+}
+
 class _SectionLabel extends StatelessWidget {
   final String label;
   final IconData icon;
   final Color accentColor;
+
+  /// Per-section action: Play All / Shuffle All where the section is a
+  /// playable list, See All only where it leads to a full page
+  /// (e.g. Jump Back In -> History).
+  final String? actionLabel;
+  final IconData? actionIcon;
+  final VoidCallback? onAction;
   final VoidCallback? onSeeAll;
 
   const _SectionLabel({
     required this.label,
     required this.icon,
     required this.accentColor,
+    this.actionLabel,
+    this.actionIcon,
+    this.onAction,
     this.onSeeAll,
   });
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final action = onAction ?? onSeeAll;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: Row(
         children: [
-          Container(
-            width: 30,
-            height: 30,
-            decoration: BoxDecoration(
-              color: accentColor.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: AnimatedHomeIcon(icon, color: accentColor, size: 16),
-          ),
-          const SizedBox(width: 10),
-          Text(
-            label,
-            style: TextStyle(
-              fontFamily: AppTypography.displayFont,
-              fontSize: 18,
-              fontWeight: FontWeight.w800,
-              color: _HomeColors.primaryText(isDark),
-              letterSpacing: -0.3,
-            ),
-          ),
-          const Spacer(),
-          if (onSeeAll != null)
-            Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: () {
-                  HapticFeedback.lightImpact();
-                  onSeeAll!();
-                },
-                borderRadius: BorderRadius.circular(20),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? const Color(0xFF0C4A6E).withValues(alpha: 0.40)
-                        : const Color(0xFFE0F2FE),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: isDark
-                          ? const Color(0xFF38BDF8).withValues(alpha: 0.65)
-                          : const Color(0xFF0284C7),
-                      width: 1.2,
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        'See All',
-                        style: TextStyle(
-                          fontFamily: AppTypography.uiFont,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: isDark
-                              ? const Color(0xFF7DD3FC)
-                              : const Color(0xFF0C4A6E),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Icon(
-                        Icons.arrow_forward_ios_rounded,
-                        size: 10,
-                        color: isDark
-                            ? const Color(0xFF7DD3FC)
-                            : const Color(0xFF0C4A6E),
-                      ),
-                    ],
-                  ),
-                ),
+          PremiumSectionIcon(icon: icon, accentColor: accentColor),
+          const SizedBox(width: 11),
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: AppTypography.displayFont,
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                color: _HomeColors.primaryText(isDark),
+                letterSpacing: -0.3,
               ),
             ),
-        ],
-      ),
-    );
-  }
-}
-
-// ─────────────────────────── Mode Selection Sheet (Online vs Offline) ───────────────────────────
-
-void _showOnlineOfflineModePicker({
-  required BuildContext context,
-  required String title,
-  required String subtitle,
-  required VoidCallback onOfflineSelected,
-  required VoidCallback onOnlineSelected,
-  required Color accentColor,
-}) {
-  final isDark = Theme.of(context).brightness == Brightness.dark;
-  final onlineAccent = OnlineTheme.accent(isDark);
-
-  showModalBottomSheet(
-    context: context,
-    backgroundColor: Colors.transparent,
-    isScrollControlled: true,
-    enableDrag: true,
-    isDismissible: true,
-    builder: (sheetContext) {
-      return Container(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-        decoration: BoxDecoration(
-          color: isDark ? const Color(0xFF0D1527) : Colors.white,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          border: Border.all(
-            color: isDark
-                ? Colors.white.withValues(alpha: 0.12)
-                : const Color(0xFFCBD5E1),
           ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: isDark ? 0.50 : 0.15),
-              blurRadius: 24,
-              offset: const Offset(0, -6),
+          if (action != null) ...[
+            const SizedBox(width: 10),
+            PremiumSectionAction(
+              label: actionLabel ?? 'See All',
+              icon: actionIcon ?? Icons.arrow_forward_ios_rounded,
+              accentColor: accentColor,
+              onTap: action,
             ),
           ],
-        ),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Drag handle
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 18),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.25)
-                        : Colors.black.withValues(alpha: 0.20),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-
-              // Title
-              Text(
-                title,
-                style: TextStyle(
-                  fontFamily: AppTypography.displayFont,
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800,
-                  color: isDark ? Colors.white : const Color(0xFF0F172A),
-                  letterSpacing: -0.4,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                subtitle,
-                style: TextStyle(
-                  fontFamily: AppTypography.uiFont,
-                  fontSize: 13,
-                  color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
-                ),
-              ),
-              const SizedBox(height: 18),
-
-              // Offline Card
-              _ModeSelectionCard(
-                isDark: isDark,
-                icon: Icons.phone_android_rounded,
-                iconColor: accentColor,
-                title: 'Offline Music',
-                description: 'Browse local songs on your device',
-                tag: 'OFFLINE',
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  HapticFeedback.lightImpact();
-                  onOfflineSelected();
-                },
-              ),
-              const SizedBox(height: 12),
-
-              // Online Card
-              _ModeSelectionCard(
-                isDark: isDark,
-                icon: Icons.cloud_rounded,
-                iconColor: onlineAccent,
-                title: 'Online Music',
-                description: 'Stream & discover songs online',
-                tag: 'ONLINE',
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  HapticFeedback.lightImpact();
-                  onOnlineSelected();
-                },
-              ),
-            ],
-          ),
-        ),
-      );
-    },
-  );
-}
-
-class _ModeSelectionCard extends StatelessWidget {
-  final bool isDark;
-  final IconData icon;
-  final Color iconColor;
-  final String title;
-  final String description;
-  final String tag;
-  final VoidCallback onTap;
-
-  const _ModeSelectionCard({
-    required this.isDark,
-    required this.icon,
-    required this.iconColor,
-    required this.title,
-    required this.description,
-    required this.tag,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: isDark
-                ? Colors.white.withValues(alpha: 0.05)
-                : const Color(0xFFF8FAFC),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: isDark
-                  ? Colors.white.withValues(alpha: 0.10)
-                  : const Color(0xFFE2E8F0),
-            ),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: iconColor.withValues(alpha: isDark ? 0.20 : 0.12),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: iconColor.withValues(alpha: 0.35),
-                  ),
-                ),
-                child: Center(
-                  child: AnimatedHomeIcon(icon, color: iconColor, size: 22),
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Text(
-                          title,
-                          style: TextStyle(
-                            fontFamily: AppTypography.uiFont,
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                            color: isDark ? Colors.white : const Color(0xFF0F172A),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-                          decoration: BoxDecoration(
-                            color: iconColor.withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            tag,
-                            style: TextStyle(
-                              fontFamily: AppTypography.uiFont,
-                              fontSize: 9,
-                              fontWeight: FontWeight.w800,
-                              color: iconColor,
-                              letterSpacing: 0.5,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      description,
-                      style: TextStyle(
-                        fontFamily: AppTypography.uiFont,
-                        fontSize: 12,
-                        color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(
-                Icons.arrow_forward_ios_rounded,
-                size: 13,
-                color: isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8),
-              ),
-            ],
-          ),
-        ),
+        ],
       ),
     );
   }

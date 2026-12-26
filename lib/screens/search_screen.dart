@@ -11,6 +11,7 @@ import 'package:speech_to_text/speech_to_text.dart' as stt;
 import '../core/constants/app_colors.dart';
 import '../core/constants/app_strings.dart';
 import '../core/constants/app_typography.dart';
+import '../core/widgets/section_header.dart';
 import '../models/track.dart';
 import '../repositories/audio_repository.dart';
 import '../services/audio_library_service.dart';
@@ -2527,16 +2528,8 @@ class _SectionLabel extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Container(
-          width: 28,
-          height: 28,
-          decoration: BoxDecoration(
-            color: accentColor.withValues(alpha: 0.12),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Icon(icon, color: accentColor, size: 14),
-        ),
-        const SizedBox(width: 10),
+        PremiumSectionIcon(icon: icon, accentColor: accentColor, size: 34),
+        const SizedBox(width: 11),
         Flexible(
           child: Text(
           label,

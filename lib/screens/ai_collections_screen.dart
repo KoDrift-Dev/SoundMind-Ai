@@ -8,6 +8,7 @@ import '../core/constants/app_spacing.dart';
 import '../core/constants/app_typography.dart';
 import '../core/helpers/accent_color_helper.dart';
 import '../core/widgets/sm_text_field.dart';
+import '../core/widgets/section_header.dart';
 import '../models/audio_category.dart';
 import '../models/playlist.dart';
 import '../models/track.dart';
@@ -1038,15 +1039,21 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
       children: [
         // Smart Playlists Section Header
         Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              'Smart Playlists',
-              style: TextStyle(
-                fontFamily: AppTypography.displayFont,
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-                color: isDark ? Colors.white : Colors.black87,
+            PremiumSectionIcon(
+                icon: Icons.auto_awesome_rounded, accentColor: accentColor),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Text(
+                'Smart Playlists',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: AppTypography.displayFont,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: isDark ? Colors.white : Colors.black87,
+                ),
               ),
             ),
             Container(
@@ -1095,15 +1102,23 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
 
         // Advanced Composable Intelligence Section
         Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              'Advanced Intelligence',
-              style: TextStyle(
-                fontFamily: AppTypography.displayFont,
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: isDark ? Colors.white : Colors.black87,
+            PremiumSectionIcon(
+                icon: Icons.psychology_rounded,
+                accentColor: accentColor,
+                size: 34),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Text(
+                'Advanced Intelligence',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: AppTypography.displayFont,
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: isDark ? Colors.white : Colors.black87,
+                ),
               ),
             ),
             Container(
@@ -1188,24 +1203,29 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
 
         // Custom Playlists Section Header
         Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              'Custom Playlists',
-              style: TextStyle(
-                fontFamily: AppTypography.displayFont,
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-                color: isDark ? Colors.white : Colors.black87,
+            PremiumSectionIcon(
+                icon: Icons.queue_music_rounded, accentColor: accentColor),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Text(
+                'Custom Playlists',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: AppTypography.displayFont,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: isDark ? Colors.white : Colors.black87,
+                ),
               ),
             ),
-            TextButton.icon(
-              onPressed: _showCreatePlaylistInlineDialog,
-              icon: Icon(Icons.add, color: accentColor, size: 18),
-              label: Text(
-                'New Playlist',
-                style: TextStyle(color: accentColor, fontWeight: FontWeight.bold, fontSize: 13),
-              ),
+            const SizedBox(width: 10),
+            PremiumSectionAction(
+              label: 'New Playlist',
+              icon: Icons.add_rounded,
+              accentColor: accentColor,
+              onTap: _showCreatePlaylistInlineDialog,
             ),
           ],
         ),
