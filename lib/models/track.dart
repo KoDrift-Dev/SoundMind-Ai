@@ -45,6 +45,35 @@ class Track {
   /// Convenience getter matching older size field
   int? get size => fileSize;
 
+  /// Whether this track comes from an online source (stream / YouTube),
+  /// as opposed to a file on the device.
+  ///
+  /// Single source of truth for showing the Download option. Note the
+  /// `online:<id>` filePath form: favoriting an online track inserts it
+  /// into the DB and rewrites [filePath] to `online:<onlineId>`
+  /// (AudioRepository.toggleFavoriteTrack), so this must keep returning
+  /// true after that rewrite — otherwise the player screen's download
+  /// button disappears the moment the user taps favorite.
+  bool get isOnlineTrack {
+    if (onlineId != null && onlineId!.isNotEmpty) return true;
+    final path = filePath ?? '';
+    return path.startsWith('http://') ||
+        path.startsWith('https://') ||
+        path.startsWith('online:');
+  }
+
+  /// Whether this track is playable offline from a file on the device:
+  /// a scanned local file or a completed download (local filePath).
+  /// Online favorites inserted into the DB (`online:<id>` filePath) and
+  /// stream URLs are NOT offline. Library > All Songs shows only these.
+  bool get isOfflineTrack {
+    final path = filePath ?? '';
+    return path.isNotEmpty &&
+        !path.startsWith('http://') &&
+        !path.startsWith('https://') &&
+        !path.startsWith('online:');
+  }
+
   Track({
     this.id,
     this.onlineId,

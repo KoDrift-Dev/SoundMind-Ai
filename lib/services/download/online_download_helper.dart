@@ -23,7 +23,11 @@ class OnlineDownloadHelper {
 
       if (videoId.isEmpty &&
           (currentTrack.filePath?.startsWith('online:') ?? false)) {
-        videoId = currentTrack.filePath!.substring('online:'.length);
+        // Handles both `online:<id>` (favorite insert) and
+        // `online://<id>` (M3U import).
+        videoId = currentTrack.filePath!
+            .substring('online:'.length)
+            .replaceFirst(RegExp(r'^/+'), '');
       }
 
       // Fallback: Check if filePath contains video ID or query parameter

@@ -84,9 +84,7 @@ class _TrackActionMenuState extends State<TrackActionMenu> {
     if (widget.onlineTrack != null) return true;
     final t = widget.localTrack;
     if (t == null) return false;
-    if (t.onlineId != null && t.onlineId!.isNotEmpty) return true;
-    final path = t.filePath ?? '';
-    return path.startsWith('http') || path.startsWith('online:');
+    return t.isOnlineTrack;
   }
 
   String get title =>
