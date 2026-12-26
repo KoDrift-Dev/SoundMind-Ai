@@ -1392,22 +1392,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     locationLabel = 'Public Downloads';
                   }
 
-                  final qualMatch = _matches(['Downloads & Audio Quality', 'Default Quality', DownloadQualityTier.getLabel(quality), 'Quality', 'Streaming']);
-                  final fmtMatch = _matches(['Downloads & Audio Quality', 'Default Format', format, 'M4A', 'MP3', 'WAV', 'Format']);
-                  final locMatch = _matches(['Downloads & Audio Quality', 'Storage Location', locationLabel, 'Downloads', 'Path']);
+                  final qualMatch = _matches(['Downloads', 'Download Quality', 'Default Quality', DownloadQualityTier.getLabel(quality), 'download quality']);
+                  final fmtMatch = _matches(['Downloads', 'Download Format', 'Default Format', format, 'M4A', 'MP3', 'WAV', 'download format']);
+                  final locMatch = _matches(['Downloads', 'Download Location', 'Storage Location', locationLabel, 'download location', 'Path']);
                   if (!qualMatch && !fmtMatch && !locMatch) return const SizedBox.shrink();
 
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _SettingsSectionHeader(title: 'Downloads & Audio Quality', accentColor: effectiveAccent),
+                      _SettingsSectionHeader(title: 'Downloads', accentColor: effectiveAccent),
                       _SettingsGroupCard(
                         isDark: isDark,
                         children: [
                           if (qualMatch)
                             _SettingsRow(
                               icon: Icons.graphic_eq_rounded,
-                              label: 'Default Quality',
+                              label: 'Download Quality',
                               value: DownloadQualityTier.getLabel(quality),
                               accentColor: effectiveAccent,
                               showDivider: fmtMatch || locMatch,
@@ -1416,7 +1416,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           if (fmtMatch)
                             _SettingsRow(
                               icon: Icons.audio_file_rounded,
-                              label: 'Default Format',
+                              label: 'Download Format',
                               value: format == 'm4a' ? 'M4A (AAC)' : format == 'mp3' ? 'MP3' : 'WAV',
                               accentColor: effectiveAccent,
                               showDivider: locMatch,
@@ -1425,7 +1425,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           if (locMatch)
                             _SettingsRow(
                               icon: Icons.folder_special_rounded,
-                              label: 'Storage Location',
+                              label: 'Download Location',
                               value: locationLabel,
                               accentColor: effectiveAccent,
                               showDivider: false,
@@ -1444,7 +1444,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   final cacheMatch = _matches(['Storage & Cache', 'Storage & Cache Manager', 'Manage', 'Cache']);
                   final insightsMatch = _matches(['Storage & Cache', 'Category & Storage Insights', 'Insights', 'Breakdown']);
                   final dupMatch = _matches(['Storage & Cache', 'Duplicate Audio Cleaner', 'Scan', 'Duplicates']);
-                  final foldersMatch = _matches(['Storage & Cache', 'Manage Storage Folders', 'Folders', 'Configure', 'Storage']);
+                  final foldersMatch = _matches(['Storage & Cache', 'Library Scan Folders', 'Manage Storage Folders', 'scan folders', 'Folders', 'Configure', 'Storage']);
                   if (!cacheMatch && !insightsMatch && !dupMatch && !foldersMatch) return const SizedBox.shrink();
 
                   return Column(
@@ -1484,7 +1484,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           if (foldersMatch)
                             _SettingsRow(
                               icon: Icons.folder_open_rounded,
-                              label: 'Manage Storage Folders',
+                              label: 'Library Scan Folders',
                               value: 'Configure',
                               accentColor: effectiveAccent,
                               showDivider: false,
@@ -1503,8 +1503,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   final rescanMatch = _matches(['Library & Database', 'Rescan Local Audio', 'Scan', 'Library']);
                   final resetMatch = _matches(['Library & Database', 'Reset Classification Overrides', 'Overrides', 'Reset']);
                   final optMatch = _matches(['Library & Database', 'Optimize Library Database', 'Optimize', 'Database']);
-                  final exportMatch = _matches(['Library & Database', 'Export Library Backup', 'JSON', 'Backup']);
-                  final importMatch = _matches(['Library & Database', 'Import Library Backup', 'Restore', 'Backup']);
+                  final exportMatch = _matches(['Library & Database', 'Export Full Backup', 'Export Library Backup', 'JSON', 'Backup']);
+                  final importMatch = _matches(['Library & Database', 'Import Full Backup', 'Import Library Backup', 'Restore', 'Backup']);
                   final historyMatch = _matches(['Library & Database', 'Clear Playback History', 'History', 'Clear']);
                   if (!rescanMatch && !resetMatch && !optMatch && !exportMatch && !importMatch && !historyMatch) {
                     return const SizedBox.shrink();
@@ -1585,7 +1585,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           if (exportMatch)
                             _SettingsRow(
                               icon: Icons.file_upload_outlined,
-                              label: 'Export Library Backup',
+                              label: 'Export Full Backup',
                               value: 'JSON',
                               accentColor: effectiveAccent,
                               showDivider: importMatch || historyMatch,
@@ -1594,7 +1594,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           if (importMatch)
                             _SettingsRow(
                               icon: Icons.file_download_outlined,
-                              label: 'Import Library Backup',
+                              label: 'Import Full Backup',
                               value: 'Restore',
                               accentColor: effectiveAccent,
                               showDivider: historyMatch,
@@ -1687,9 +1687,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     'Appearance', 'Theme', 'Theme Mode', 'Dark Mode', 'Light Mode',
                     'Music Preferences & Audio', 'Music Preferences', 'Equalizer & Bass Boost', 'Car Mode', 'Replay Welcome Intro',
                     'Player & Library', 'Streaming Quality', 'SponsorBlock', 'Skip Silence', 'History & Stats', 'Export Playlists (M3U)', 'Import Playlist (M3U)', 'Reset Taste Profile', 'Clear Search History',
-                    'Downloads & Audio Quality', 'Default Quality', 'Default Format', 'Storage Location',
-                    'Storage & Cache', 'Storage & Cache Manager', 'Category & Storage Insights', 'Duplicate Audio Cleaner', 'Manage Storage Folders',
-                    'Library & Database', 'Rescan Local Audio', 'Reset Classification Overrides', 'Optimize Library Database', 'Export Library Backup', 'Import Library Backup', 'Clear Playback History',
+                    'Downloads', 'Download Quality', 'Download Format', 'Download Location',
+                    'Storage & Cache', 'Storage & Cache Manager', 'Category & Storage Insights', 'Duplicate Audio Cleaner', 'Library Scan Folders',
+                    'Library & Database', 'Rescan Local Audio', 'Reset Classification Overrides', 'Optimize Library Database', 'Export Full Backup', 'Import Full Backup', 'Clear Playback History',
                     'System & Permissions', 'System App Permissions',
                     'About', 'About SoundMind AI',
                   ]);
@@ -1771,7 +1771,7 @@ class _SettingsSectionHeader extends StatelessWidget {
       'Profile' => Icons.person_rounded,
       'Appearance' => Icons.palette_rounded,
       'Music Preferences & Audio' => Icons.graphic_eq_rounded,
-      'Downloads & Audio Quality' => Icons.download_rounded,
+      'Downloads' => Icons.download_rounded,
       'Storage & Cache' => Icons.storage_rounded,
       'Library & Database' => Icons.library_music_rounded,
       'System & Permissions' => Icons.shield_rounded,
