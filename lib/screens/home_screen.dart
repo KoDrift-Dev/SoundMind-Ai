@@ -368,23 +368,6 @@ class _HomeColors {
       isDark ? const Color(0xFF8B9CB5) : const Color(0xFF64748B);
   static Color divider(bool isDark) =>
       isDark ? Colors.white.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.06);
-  static List<Color> pageGradient(bool isDark, [Color? accent]) => isDark
-      ? [
-          (accent ?? const Color(0xFF3B82F6)).withValues(alpha: 0.28),
-          const Color(0xFF0E1422),
-          const Color(0xFF060911),
-        ]
-      : [
-          (accent ?? const Color(0xFF3B82F6)).withValues(alpha: 0.20),
-          (accent ?? const Color(0xFF3B82F6)).withValues(alpha: 0.05),
-          Colors.white,
-        ];
-  static List<Color> forYouDarkGradient() => [
-        const Color(0xFF03050C), // Deep dark black base
-        const Color(0xFF0A122E).withValues(alpha: 0.95), // Deep midnight blue shade
-        const Color(0xFF160B28).withValues(alpha: 0.92), // Deep royal purple shade
-        const Color(0xFF020409), // Pitch dark abyss bottom
-      ];
   static Color heroOverlay(bool isDark) =>
       isDark ? Colors.black.withValues(alpha: 0.55) : Colors.black.withValues(alpha: 0.30);
 }
@@ -2128,29 +2111,27 @@ class _HomeScreenState extends State<HomeScreen>
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final currentTabAccent = _selectedTabIndex == 2
-        ? OnlineTheme.accent(isDark)
-        : widget.accentColor;
-
     return _FavoritesScope(
       favoriteKeys: _favoriteTrackKeys,
-      child: Container(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            colors: (_selectedTabIndex == 0 && isDark)
-                ? _HomeColors.forYouDarkGradient()
-                : _HomeColors.pageGradient(isDark, currentTabAccent),
-            stops: (_selectedTabIndex == 0 && isDark)
-                ? const [0.0, 0.38, 0.72, 1.0]
-                : null,
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
+      // Each tab its own world: distinct animated gradient/orbs/notes
+      // over the shared AmbientBackground — For You violet-pink,
+      // Offline teal-emerald, Online cyan-blue. Never solid, no blur.
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned.fill(
+            child: IgnorePointer(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 700),
+                child: _TabWorldBackground(
+                  key: ValueKey(_selectedTabIndex),
+                  tabIndex: _selectedTabIndex,
+                  isDark: isDark,
+                ),
+              ),
+            ),
           ),
-        ),
-        // NOTE: no full-screen BackdropFilter here — it re-blurred the
-        // whole screen on every scroll frame and made both vertical and
-        // horizontal lists stutter (user report 26 Dec). Gradient stays.
-        child: SafeArea(
+          SafeArea(
             top: true,
             bottom: false,
             // Top bar + For You/Offline/Online tabs are PINNED above the
@@ -2223,6 +2204,7 @@ class _HomeScreenState extends State<HomeScreen>
               ],
             ),
           ),
+        ],
       ),
     );
   }
@@ -2394,6 +2376,102 @@ class _HomeScreenState extends State<HomeScreen>
       },
     );
   }
+}
+
+
+// ── Distinct animated world per Home tab ──
+class _TabWorldBackground extends StatefulWidget {
+  const _TabWorldBackground({super.key, required this.tabIndex, required this.isDark});
+  final int tabIndex;
+  final bool isDark;
+  @override
+  State<_TabWorldBackground> createState() => _TabWorldBackgroundState();
+}
+
+class _TabWorldBackgroundState extends State<_TabWorldBackground>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c =
+      AnimationController(vsync: this, duration: const Duration(seconds: 14));
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduce = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    if (!reduce && !_c.isAnimating) _c.repeat(reverse: true);
+  }
+  @override
+  void dispose() { _c.dispose(); super.dispose(); }
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(
+        child: AnimatedBuilder(
+          animation: _c,
+          builder: (_, __) => CustomPaint(
+            painter: _TabWorldPainter(t: _c.value, tab: widget.tabIndex, isDark: widget.isDark),
+            size: Size.infinite,
+          ),
+        ),
+      );
+}
+
+class _TabWorldPainter extends CustomPainter {
+  _TabWorldPainter({required this.t, required this.tab, required this.isDark});
+  final double t; final int tab; final bool isDark;
+  // For You violet/pink, Offline teal/emerald, Online cyan/blue
+  List<Color> get _palette => switch (tab) {
+        1 => const [Color(0xFF0F766E), Color(0xFF10B981), Color(0xFF22D3EE)],
+        2 => const [Color(0xFF0369A1), Color(0xFF06B6D4), Color(0xFF3B82F6)],
+        _ => const [Color(0xFF6D28D9), Color(0xFFA855F7), Color(0xFFEC4899)],
+      };
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final pal = _palette;
+    canvas.drawRect(rect, Paint()..shader = LinearGradient(
+      begin: Alignment.topLeft, end: Alignment.bottomRight,
+      colors: [
+        pal[0].withValues(alpha: isDark ? 0.42 : 0.20),
+        pal[1].withValues(alpha: isDark ? 0.16 : 0.08),
+        pal[2].withValues(alpha: isDark ? 0.34 : 0.16),
+      ],
+    ).createShader(rect));
+    void orb(double fx, double fy, double r, Color c, double ph) {
+      final center = Offset(size.width*fx + math.sin((t+ph)*math.pi*2)*size.width*0.07,
+          size.height*fy + math.cos((t+ph)*math.pi*2)*size.height*0.045);
+      final oRect = Rect.fromCircle(center: center, radius: r);
+      canvas.drawCircle(center, r, Paint()..shader = RadialGradient(colors: [
+        c.withValues(alpha: isDark ? 0.40 : 0.24), c.withValues(alpha: 0),
+      ]).createShader(oRect));
+    }
+    orb(0.10, 0.08, size.width*0.58, pal[2], 0);
+    orb(0.95, 0.30, size.width*0.50, pal[1], 0.33);
+    orb(0.72, 0.82, size.width*0.62, pal[0], 0.66);
+    orb(0.05, 0.90, size.width*0.44, pal[2], 0.5);
+    // Floating notes
+    final notePaint = Paint()..color = Colors.white.withValues(alpha: isDark ? 0.08 : 0.14);
+    const notes = [(0.86,0.16,24.0),(0.12,0.44,19.0),(0.66,0.58,16.0),(0.30,0.74,22.0)];
+    for (var i=0;i<notes.length;i++) {
+      final (fx,fy,sz)=notes[i];
+      final o=Offset(size.width*fx, size.height*fy + math.sin((t*2+i*0.37)*math.pi*2)*8);
+      canvas.save(); canvas.translate(o.dx,o.dy); canvas.rotate(-0.35);
+      canvas.drawOval(Rect.fromCenter(center: Offset.zero, width: sz*0.72, height: sz*0.52), notePaint);
+      canvas.restore();
+      canvas.drawRRect(RRect.fromRectAndRadius(
+        Rect.fromLTWH(o.dx+sz*0.30, o.dy-sz*1.15, sz*0.11, sz*1.15), const Radius.circular(99)), notePaint);
+    }
+    // Equalizer wave bottom in tab colours
+    const bars=36; final barW=size.width/bars;
+    for (var i=0;i<bars;i++) {
+      final wave=(math.sin(i*0.55+t*math.pi*4)+1)/2;
+      final h=14+wave*size.height*0.06;
+      final barRect=RRect.fromRectAndRadius(
+        Rect.fromLTWH(i*barW+barW*0.28, size.height-h, barW*0.44, h), const Radius.circular(99));
+      canvas.drawRRect(barRect, Paint()..shader=LinearGradient(
+        begin: Alignment.bottomCenter, end: Alignment.topCenter,
+        colors:[pal[1].withValues(alpha:0.22), pal[2].withValues(alpha:0.05)],
+      ).createShader(barRect.outerRect));
+    }
+  }
+  @override
+  bool shouldRepaint(_TabWorldPainter old) => old.t!=t||old.tab!=tab||old.isDark!=isDark;
 }
 
 // ─────────────────────────── Scanning Visualizer & Feed Preparation ───────────────────────────
