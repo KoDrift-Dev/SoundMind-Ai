@@ -8,6 +8,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
+import '../core/constants/app_colors.dart';
 import '../core/constants/app_strings.dart';
 import '../core/constants/app_typography.dart';
 import '../models/track.dart';
@@ -827,17 +828,10 @@ class _SearchScreenState extends State<SearchScreen>
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final canPop = Navigator.of(context).canPop();
 
-    return Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: isDark
-              ? [const Color(0xFF070B14), const Color(0xFF0F1623), const Color(0xFF0A0E1A)]
-              : [const Color(0xFFF0F4FF), const Color(0xFFECEFF8), const Color(0xFFE8EDF7)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-      ),
-      child: Scaffold(
+    // Transparent: the animated AmbientBackground in MainNavigation
+    // (gradient + glow orbs + notes + equalizer) shows through —
+    // never a flat solid page background.
+    return Scaffold(
         backgroundColor: Colors.transparent,
         body: GestureDetector(
           behavior: HitTestBehavior.translucent,
@@ -878,7 +872,6 @@ class _SearchScreenState extends State<SearchScreen>
             ),
           ),
         ),
-      ),
     );
   }
 
@@ -886,20 +879,30 @@ class _SearchScreenState extends State<SearchScreen>
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           if (canPop)
             GestureDetector(
               onTap: () => Navigator.of(context).maybePop(),
               child: Container(
-                width: 40,
-                height: 40,
+                width: 42,
+                height: 42,
                 margin: const EdgeInsets.only(right: 12),
                 decoration: BoxDecoration(
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.07)
-                      : Colors.white.withValues(alpha: 0.85),
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: isDark
+                        ? [
+                            Colors.white.withValues(alpha: 0.12),
+                            Colors.white.withValues(alpha: 0.04),
+                          ]
+                        : [Colors.white, const Color(0xFFEDE9FE)],
+                  ),
                   shape: BoxShape.circle,
-                  border: Border.all(color: _SC.border(isDark)),
+                  border: Border.all(
+                    color: AppColors.lavender.withValues(alpha: 0.35),
+                  ),
                 ),
                 child: Icon(
                   Icons.arrow_back_ios_new_rounded,
@@ -908,16 +911,79 @@ class _SearchScreenState extends State<SearchScreen>
                 ),
               ),
             ),
-          Expanded(
-            child: Text(
-              'Search',
-              style: TextStyle(
-                fontFamily: AppTypography.displayFont,
-                fontSize: 26,
-                fontWeight: FontWeight.w900,
-                letterSpacing: -0.5,
-                color: _SC.primary(isDark),
+          // Gradient music badge
+          Container(
+            width: 46,
+            height: 46,
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: AppColors.primaryGradient,
               ),
+              borderRadius: BorderRadius.circular(16),
+              boxShadow: [
+                BoxShadow(
+                  color: AppColors.violet.withValues(alpha: 0.45),
+                  blurRadius: 16,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: const Icon(
+              Icons.graphic_eq_rounded,
+              color: Colors.white,
+              size: 24,
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'DISCOVER',
+                  style: TextStyle(
+                    fontFamily: AppTypography.uiFont,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 2.4,
+                    color: AppColors.lavender.withValues(alpha: 0.9),
+                  ),
+                ),
+                const SizedBox(height: 2),
+                RichText(
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  text: TextSpan(
+                    style: TextStyle(
+                      fontFamily: AppTypography.displayFont,
+                      fontSize: 27,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -0.5,
+                      color: _SC.primary(isDark),
+                    ),
+                    children: const [
+                      TextSpan(text: 'Find your '),
+                      TextSpan(
+                        text: 'sound',
+                        style: TextStyle(color: AppColors.lavender),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Songs, artists & albums — online or your library',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: AppTypography.uiFont,
+                    fontSize: 12,
+                    color: _SC.secondary(isDark),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -932,26 +998,43 @@ class _SearchScreenState extends State<SearchScreen>
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: Container(
-        height: 54,
+        height: 60,
+        padding: const EdgeInsets.all(1.4),
         decoration: BoxDecoration(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.07)
-              : Colors.white.withValues(alpha: 0.9),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: _isListening ? activeAccent : _SC.border(isDark),
-            width: _isListening ? 1.8 : 1.0,
+          // Gradient border (violet -> pink), soft pill edges.
+          gradient: LinearGradient(
+            begin: Alignment.centerLeft,
+            end: Alignment.centerRight,
+            colors: _isListening
+                ? AppColors.primaryGradient
+                : [
+                    AppColors.violet.withValues(alpha: isDark ? 0.65 : 0.45),
+                    AppColors.pink.withValues(alpha: isDark ? 0.45 : 0.30),
+                  ],
           ),
-          boxShadow: isDark
-              ? []
-              : [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.07),
-                    blurRadius: 14,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
+          borderRadius: BorderRadius.circular(30),
+          boxShadow: [
+            BoxShadow(
+              color: AppColors.violet.withValues(alpha: isDark ? 0.28 : 0.16),
+              blurRadius: 20,
+              offset: const Offset(0, 8),
+            ),
+          ],
         ),
+        child: Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: isDark
+                  ? [
+                      const Color(0xFF1D1438).withValues(alpha: 0.92),
+                      const Color(0xFF120B28).withValues(alpha: 0.92),
+                    ]
+                  : [Colors.white, const Color(0xFFF5F3FF)],
+            ),
+            borderRadius: BorderRadius.circular(29),
+          ),
         child: Row(
           children: [
             if (showBack)
@@ -989,7 +1072,13 @@ class _SearchScreenState extends State<SearchScreen>
                   color: _SC.primary(isDark),
                 ),
                 decoration: InputDecoration(
+                  // Theme fills inputs by default — that inner pill was
+                  // colliding with the mic button. No fill, no border.
+                  filled: false,
                   border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  contentPadding: EdgeInsets.zero,
                   hintText: _isLocalMode
                       ? 'Songs, artists, albums…'
                       : 'Songs, artists, albums…',
@@ -1020,36 +1109,57 @@ class _SearchScreenState extends State<SearchScreen>
                 ),
               ),
             // Mic button
+            const SizedBox(width: 6),
             Padding(
-              padding: const EdgeInsets.only(right: 8),
+              padding: const EdgeInsets.only(right: 7),
               child: Tooltip(
                 message: 'Voice search',
                 child: Material(
                 color: Colors.transparent,
                 child: InkWell(
                   onTap: _toggleVoiceSearch,
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(99),
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 200),
-                    width: 36,
-                    height: 36,
+                    width: 44,
+                    height: 44,
                     decoration: BoxDecoration(
-                      color: _isListening
-                          ? activeAccent
-                          : activeAccent.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(10),
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: _isListening
+                            ? AppColors.primaryGradient
+                            : [
+                                AppColors.violet.withValues(alpha: 0.28),
+                                AppColors.pink.withValues(alpha: 0.20),
+                              ],
+                      ),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: AppColors.lavender.withValues(alpha: 0.4),
+                      ),
+                      boxShadow: _isListening
+                          ? [
+                              BoxShadow(
+                                color: AppColors.pink.withValues(alpha: 0.5),
+                                blurRadius: 14,
+                                offset: const Offset(0, 4),
+                              ),
+                            ]
+                          : [],
                     ),
                     child: Icon(
                       _isListening ? Icons.mic_rounded : Icons.mic_none_rounded,
-                      color: _isListening ? Colors.white : activeAccent,
-                      size: 18,
+                      color: _isListening ? Colors.white : AppColors.lavender,
+                      size: 20,
                     ),
                   ),
                 ),
                 ),
               ),
             ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -1059,14 +1169,23 @@ class _SearchScreenState extends State<SearchScreen>
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: Container(
-        height: 44,
+        height: 50,
         padding: const EdgeInsets.all(4),
         decoration: BoxDecoration(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.06)
-              : Colors.white.withValues(alpha: 0.8),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: _SC.border(isDark)),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: isDark
+                ? [
+                    Colors.white.withValues(alpha: 0.10),
+                    AppColors.violet.withValues(alpha: 0.10),
+                  ]
+                : [Colors.white.withValues(alpha: 0.9), const Color(0xFFEDE9FE)],
+          ),
+          borderRadius: BorderRadius.circular(25),
+          border: Border.all(
+            color: AppColors.lavender.withValues(alpha: 0.28),
+          ),
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2465,8 +2584,14 @@ class _ModeTab extends StatelessWidget {
           duration: const Duration(milliseconds: 200),
           curve: Curves.easeOutCubic,
           decoration: BoxDecoration(
-            color: isSelected ? accentColor : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
+            gradient: isSelected
+                ? const LinearGradient(
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                    colors: AppColors.primaryGradient,
+                  )
+                : null,
+            borderRadius: BorderRadius.circular(21),
             boxShadow: isSelected
                 ? [
                     BoxShadow(
