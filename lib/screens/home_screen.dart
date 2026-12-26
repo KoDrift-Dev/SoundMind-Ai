@@ -2113,9 +2113,9 @@ class _HomeScreenState extends State<HomeScreen>
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return _FavoritesScope(
       favoriteKeys: _favoriteTrackKeys,
-      // Each tab its own world: distinct animated gradient/orbs/notes
-      // over the shared AmbientBackground — For You violet-pink,
-      // Offline teal-emerald, Online cyan-blue. Never solid, no blur.
+      // Each tab its own world, but deep and subtle: near-black base
+      // with a faint muted tint (For You plum-violet, Offline teal,
+      // Online steel-blue). Not shiny, no blur.
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -2414,64 +2414,163 @@ class _TabWorldBackgroundState extends State<_TabWorldBackground>
 
 class _TabWorldPainter extends CustomPainter {
   _TabWorldPainter({required this.t, required this.tab, required this.isDark});
-  final double t; final int tab; final bool isDark;
-  // For You violet/pink, Offline teal/emerald, Online cyan/blue
-  List<Color> get _palette => switch (tab) {
-        1 => const [Color(0xFF0F766E), Color(0xFF10B981), Color(0xFF22D3EE)],
-        2 => const [Color(0xFF0369A1), Color(0xFF06B6D4), Color(0xFF3B82F6)],
-        _ => const [Color(0xFF6D28D9), Color(0xFFA855F7), Color(0xFFEC4899)],
+  final double t;
+  final int tab;
+  final bool isDark;
+
+  // Deep, muted world tints — deliberately desaturated and dark.
+  // The previous bright violet/pink/teal/cyan palette stacked on top of
+  // the shared AmbientBackground and read as shiny (user report 26 Dec:
+  // "colors bohat shine kr rhy, deep look ni aa rhi"). Each tab keeps its
+  // own hue family, but only as a faint tint over a near-black base.
+  //   For You  — deep plum-violet black
+  //   Offline  — deep teal-emerald black
+  //   Online   — deep steel-blue black
+  List<Color> get _base => switch (tab) {
+        1 => isDark
+            ? const [Color(0xFF071310), Color(0xFF050E0C), Color(0xFF030807)]
+            : const [Color(0xFFE8F1ED), Color(0xFFF2F7F4), Color(0xFFE2EDE8)],
+        2 => isDark
+            ? const [Color(0xFF060D18), Color(0xFF050A13), Color(0xFF03060C)]
+            : const [Color(0xFFE6EDF5), Color(0xFFF1F5FA), Color(0xFFDFE8F2)],
+        _ => isDark
+            ? const [Color(0xFF0C0817), Color(0xFF090614), Color(0xFF05040C)]
+            : const [Color(0xFFECE8F5), Color(0xFFF5F2FA), Color(0xFFE4DEF0)],
       };
+
+  List<Color> get _tints => switch (tab) {
+        1 => const [Color(0xFF1E4A42), Color(0xFF27594C), Color(0xFF1C4450)],
+        2 => const [Color(0xFF1E3A57), Color(0xFF254A63), Color(0xFF24365C)],
+        _ => const [Color(0xFF35265C), Color(0xFF4A3358), Color(0xFF2C2150)],
+      };
+
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
-    final pal = _palette;
-    canvas.drawRect(rect, Paint()..shader = LinearGradient(
-      begin: Alignment.topLeft, end: Alignment.bottomRight,
-      colors: [
-        pal[0].withValues(alpha: isDark ? 0.42 : 0.20),
-        pal[1].withValues(alpha: isDark ? 0.16 : 0.08),
-        pal[2].withValues(alpha: isDark ? 0.34 : 0.16),
-      ],
-    ).createShader(rect));
+    final base = _base;
+    final tints = _tints;
+
+    // 1. Opaque deep base — covers the brighter shared ambient layer
+    // underneath so the two no longer stack into a shiny wash.
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: base,
+          stops: const [0, 0.55, 1],
+        ).createShader(rect),
+    );
+
+    // 2. Very faint drifting tint orbs (dark tints, soft falloff).
     void orb(double fx, double fy, double r, Color c, double ph) {
-      final center = Offset(size.width*fx + math.sin((t+ph)*math.pi*2)*size.width*0.07,
-          size.height*fy + math.cos((t+ph)*math.pi*2)*size.height*0.045);
+      final center = Offset(
+        size.width * fx + math.sin((t + ph) * math.pi * 2) * size.width * 0.05,
+        size.height * fy +
+            math.cos((t + ph) * math.pi * 2) * size.height * 0.035,
+      );
       final oRect = Rect.fromCircle(center: center, radius: r);
-      canvas.drawCircle(center, r, Paint()..shader = RadialGradient(colors: [
-        c.withValues(alpha: isDark ? 0.40 : 0.24), c.withValues(alpha: 0),
-      ]).createShader(oRect));
+      canvas.drawCircle(
+        center,
+        r,
+        Paint()
+          ..shader = RadialGradient(
+            colors: [
+              c.withValues(alpha: isDark ? 0.55 : 0.30),
+              c.withValues(alpha: isDark ? 0.18 : 0.10),
+              c.withValues(alpha: 0),
+            ],
+            stops: const [0, 0.55, 1],
+          ).createShader(oRect),
+      );
     }
-    orb(0.10, 0.08, size.width*0.58, pal[2], 0);
-    orb(0.95, 0.30, size.width*0.50, pal[1], 0.33);
-    orb(0.72, 0.82, size.width*0.62, pal[0], 0.66);
-    orb(0.05, 0.90, size.width*0.44, pal[2], 0.5);
-    // Floating notes
-    final notePaint = Paint()..color = Colors.white.withValues(alpha: isDark ? 0.08 : 0.14);
-    const notes = [(0.86,0.16,24.0),(0.12,0.44,19.0),(0.66,0.58,16.0),(0.30,0.74,22.0)];
-    for (var i=0;i<notes.length;i++) {
-      final (fx,fy,sz)=notes[i];
-      final o=Offset(size.width*fx, size.height*fy + math.sin((t*2+i*0.37)*math.pi*2)*8);
-      canvas.save(); canvas.translate(o.dx,o.dy); canvas.rotate(-0.35);
-      canvas.drawOval(Rect.fromCenter(center: Offset.zero, width: sz*0.72, height: sz*0.52), notePaint);
+
+    orb(0.08, 0.04, size.width * 0.62, tints[0], 0);
+    orb(0.98, 0.32, size.width * 0.52, tints[1], 0.33);
+    orb(0.78, 0.86, size.width * 0.66, tints[2], 0.66);
+
+    // 3. Deep vignette: darker edges/bottom for the premium deep look.
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Colors.black.withValues(alpha: isDark ? 0.18 : 0),
+            Colors.transparent,
+            Colors.black.withValues(alpha: isDark ? 0.42 : 0.04),
+          ],
+          stops: const [0, 0.45, 1],
+        ).createShader(rect),
+    );
+
+    // 4. Barely-there floating notes.
+    final notePaint = Paint()
+      ..color = Colors.white.withValues(alpha: isDark ? 0.035 : 0.10);
+    const notes = [
+      (0.86, 0.16, 24.0),
+      (0.12, 0.44, 19.0),
+      (0.66, 0.58, 16.0),
+      (0.30, 0.74, 22.0),
+    ];
+    for (var i = 0; i < notes.length; i++) {
+      final (fx, fy, sz) = notes[i];
+      final o = Offset(
+        size.width * fx,
+        size.height * fy + math.sin((t * 2 + i * 0.37) * math.pi * 2) * 8,
+      );
+      canvas.save();
+      canvas.translate(o.dx, o.dy);
+      canvas.rotate(-0.35);
+      canvas.drawOval(
+        Rect.fromCenter(
+          center: Offset.zero,
+          width: sz * 0.72,
+          height: sz * 0.52,
+        ),
+        notePaint,
+      );
       canvas.restore();
-      canvas.drawRRect(RRect.fromRectAndRadius(
-        Rect.fromLTWH(o.dx+sz*0.30, o.dy-sz*1.15, sz*0.11, sz*1.15), const Radius.circular(99)), notePaint);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(
+              o.dx + sz * 0.30, o.dy - sz * 1.15, sz * 0.11, sz * 1.15),
+          const Radius.circular(99),
+        ),
+        notePaint,
+      );
     }
-    // Equalizer wave bottom in tab colours
-    const bars=36; final barW=size.width/bars;
-    for (var i=0;i<bars;i++) {
-      final wave=(math.sin(i*0.55+t*math.pi*4)+1)/2;
-      final h=14+wave*size.height*0.06;
-      final barRect=RRect.fromRectAndRadius(
-        Rect.fromLTWH(i*barW+barW*0.28, size.height-h, barW*0.44, h), const Radius.circular(99));
-      canvas.drawRRect(barRect, Paint()..shader=LinearGradient(
-        begin: Alignment.bottomCenter, end: Alignment.topCenter,
-        colors:[pal[1].withValues(alpha:0.22), pal[2].withValues(alpha:0.05)],
-      ).createShader(barRect.outerRect));
+
+    // 5. Faint equalizer wave along the bottom, in the muted tint.
+    const bars = 36;
+    final barW = size.width / bars;
+    for (var i = 0; i < bars; i++) {
+      final wave = (math.sin(i * 0.55 + t * math.pi * 4) + 1) / 2;
+      final h = 10 + wave * size.height * 0.04;
+      final barRect = RRect.fromRectAndRadius(
+        Rect.fromLTWH(i * barW + barW * 0.28, size.height - h, barW * 0.44, h),
+        const Radius.circular(99),
+      );
+      canvas.drawRRect(
+        barRect,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.bottomCenter,
+            end: Alignment.topCenter,
+            colors: [
+              tints[1].withValues(alpha: isDark ? 0.35 : 0.18),
+              tints[1].withValues(alpha: 0),
+            ],
+          ).createShader(barRect.outerRect),
+      );
     }
   }
+
   @override
-  bool shouldRepaint(_TabWorldPainter old) => old.t!=t||old.tab!=tab||old.isDark!=isDark;
+  bool shouldRepaint(_TabWorldPainter old) =>
+      old.t != t || old.tab != tab || old.isDark != isDark;
 }
 
 // ─────────────────────────── Scanning Visualizer & Feed Preparation ───────────────────────────
@@ -5270,28 +5369,54 @@ class _HomeHeader extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      greeting,
-                      style: TextStyle(
-                        fontFamily: AppTypography.uiFont,
-                        fontSize: 11.5,
-                        letterSpacing: 0.3,
-                        fontWeight: FontWeight.w600,
-                        color: isDark
-                            ? const Color(0xFFBAE6FD)
-                            : const Color(0xFF0369A1),
-                      ),
+                    // Premium eyebrow: letterspaced uppercase, muted
+                    // lavender, small gradient dash — deep, not shiny.
+                    Row(
+                      children: [
+                        Container(
+                          width: 14,
+                          height: 2,
+                          decoration: BoxDecoration(
+                            gradient: const LinearGradient(
+                              colors: [Color(0xFF6D5DFC), Color(0xFF9D7BC8)],
+                            ),
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                        ),
+                        const SizedBox(width: 7),
+                        Flexible(
+                          child: Text(
+                            greeting.toUpperCase(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: AppTypography.uiFont,
+                              fontSize: 10.5,
+                              height: 1.1,
+                              letterSpacing: 2.2,
+                              fontWeight: FontWeight.w700,
+                              color: isDark
+                                  ? const Color(0xFFB4A6D6)
+                                  : const Color(0xFF5B4B8A),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 1),
+                    const SizedBox(height: 3),
                     Text(
                       userName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontFamily: AppTypography.displayFont,
-                        fontSize: 18,
+                        fontFamily: AppTypography.uiFont,
+                        fontSize: 21,
+                        height: 1.05,
+                        letterSpacing: -0.6,
                         fontWeight: FontWeight.w800,
-                        color: isDark ? Colors.white : const Color(0xFF0F172A),
+                        color: isDark
+                            ? const Color(0xFFF4F1FA)
+                            : const Color(0xFF14101F),
                       ),
                     ),
                   ],
@@ -5299,29 +5424,17 @@ class _HomeHeader extends StatelessWidget {
               },
             ),
           ),
-          // Search icon button - 40x40 subtle circular button
-          GestureDetector(
+          // Search button — deep glass, muted lavender rim, soft shadow.
+          _PremiumHeaderButton(
+            isDark: isDark,
+            margin: const EdgeInsets.only(right: 9),
             onTap: onSearchTap,
-            child: Container(
-              width: 40,
-              height: 40,
-              margin: const EdgeInsets.only(right: 8),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? Colors.white.withValues(alpha: 0.08)
-                    : Colors.white.withValues(alpha: 0.90),
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.12)
-                      : const Color(0xFFCBD5E1),
-                ),
-              ),
-              child: Icon(
-                Icons.search_rounded,
-                size: 20,
-                color: isDark ? Colors.white : const Color(0xFF1E293B),
-              ),
+            child: Icon(
+              Icons.search_rounded,
+              size: 20,
+              color: isDark
+                  ? const Color(0xFFE9E4F5)
+                  : const Color(0xFF2A2140),
             ),
           ),
           // Notification bell button - 40x40 subtle circular button with rose accent dot
@@ -5330,34 +5443,23 @@ class _HomeHeader extends StatelessWidget {
             builder: (context, _) {
               final hasUnread = NotificationService.instance.unreadCount > 0;
               final roseDotColor = SectionAccents.favorites(isDark);
-              return GestureDetector(
+              return _PremiumHeaderButton(
+                isDark: isDark,
                 onTap: () => _showNotificationPanel(context),
-                child: Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.08)
-                        : Colors.white.withValues(alpha: 0.90),
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: isDark
-                          ? Colors.white.withValues(alpha: 0.12)
-                          : const Color(0xFFCBD5E1),
-                    ),
-                  ),
-                  child: Stack(
+                child: Stack(
                     alignment: Alignment.center,
                     children: [
                       Icon(
                         Icons.notifications_outlined,
                         size: 20,
-                        color: isDark ? Colors.white : const Color(0xFF1E293B),
+                        color: isDark
+                            ? const Color(0xFFE9E4F5)
+                            : const Color(0xFF2A2140),
                       ),
                       if (hasUnread)
                         Positioned(
-                          top: 8,
-                          right: 8,
+                          top: 9,
+                          right: 9,
                           child: Container(
                             width: 8,
                             height: 8,
@@ -5375,7 +5477,6 @@ class _HomeHeader extends StatelessWidget {
                           ),
                         ),
                     ],
-                  ),
                 ),
               );
             },
@@ -5386,6 +5487,56 @@ class _HomeHeader extends StatelessWidget {
   }
 }
 
+/// Premium deep-glass circular header button (search / notification):
+/// dark gradient fill, muted lavender rim, soft shadow — no shiny fill.
+class _PremiumHeaderButton extends StatelessWidget {
+  const _PremiumHeaderButton({
+    required this.isDark,
+    required this.onTap,
+    required this.child,
+    this.margin,
+  });
+
+  final bool isDark;
+  final VoidCallback onTap;
+  final Widget child;
+  final EdgeInsetsGeometry? margin;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 44,
+        height: 44,
+        margin: margin,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: isDark
+                ? const [Color(0xFF221839), Color(0xFF120C22)]
+                : const [Colors.white, Color(0xFFEDE9F7)],
+          ),
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: isDark
+                ? const Color(0xFF8B7BC0).withValues(alpha: 0.38)
+                : const Color(0xFFB9A8DC).withValues(alpha: 0.65),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isDark ? 0.38 : 0.10),
+              blurRadius: 14,
+              offset: const Offset(0, 5),
+            ),
+          ],
+        ),
+        child: child,
+      ),
+    );
+  }
+}
 
 // ─────────────────────────── Scan Progress Banner ───────────────────────────
 
