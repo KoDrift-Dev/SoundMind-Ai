@@ -2140,9 +2140,14 @@ class _HomeScreenState extends State<HomeScreen>
                     }
                   },
                 ),
-                const SizedBox(height: 20),
+                // Tight under the tab buttons (user 26 Dec): content
+                // starts almost right below them, no dead gap.
+                const SizedBox(height: 6),
                 Expanded(
-                  child: RefreshIndicator(
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: RefreshIndicator(
                     color: widget.accentColor,
                     backgroundColor:
                         isDark ? const Color(0xFF161B27) : Colors.white,
@@ -2187,6 +2192,36 @@ class _HomeScreenState extends State<HomeScreen>
                         ],
                       ),
                     ),
+                        ),
+                      ),
+                      // Soft fade edge under the pinned tabs: feed
+                      // content melts into the background instead of
+                      // being hard-clipped by a straight viewport line
+                      // (user 26 Dec: "hard border/edge remove, smooth
+                      // edge, border nazar na aaye"). Plain gradient
+                      // overlay, no blur/saveLayer, scroll stays cheap.
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        height: 34,
+                        child: IgnorePointer(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  _tabWorldTopColor(_selectedTabIndex, isDark),
+                                  _tabWorldTopColor(_selectedTabIndex, isDark)
+                                      .withValues(alpha: 0),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -2196,6 +2231,14 @@ class _HomeScreenState extends State<HomeScreen>
       ),
     );
   }
+
+  /// Top base colour of the current tab world, for the fade edge
+  /// under the pinned tabs. Must match _TabWorldPainter._base[0].
+  Color _tabWorldTopColor(int tab, bool isDark) => switch (tab) {
+        1 => isDark ? const Color(0xFF071310) : const Color(0xFFE8F1ED),
+        2 => isDark ? const Color(0xFF060D18) : const Color(0xFFE6EDF5),
+        _ => isDark ? const Color(0xFF0C0817) : const Color(0xFFECE8F5),
+      };
 
   void _openSearch(BuildContext context) {
     HapticFeedback.lightImpact();
