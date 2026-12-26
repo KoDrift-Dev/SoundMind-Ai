@@ -40,7 +40,7 @@ class SectionHeader extends StatelessWidget {
           Flexible(
             child: GlassContainer(
               tier: GlassTier.subtle,
-              borderRadius: 14,
+              borderRadius: 999,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -50,8 +50,12 @@ class SectionHeader extends StatelessWidget {
                     width: 3.5,
                     height: 16,
                     decoration: BoxDecoration(
-                      color: accentColor,
-                      borderRadius: BorderRadius.circular(2),
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [accentColor, const Color(0xFFEC4899)],
+                      ),
+                      borderRadius: BorderRadius.circular(99),
                       boxShadow: [
                         BoxShadow(
                           color: accentColor.withValues(alpha: 0.5),
@@ -123,18 +127,28 @@ class SectionHeader extends StatelessWidget {
               },
               borderRadius: BorderRadius.circular(20),
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
                 decoration: BoxDecoration(
-                  color: isDark
-                      ? const Color(0xFF0C4A6E).withValues(alpha: 0.40)
-                      : const Color(0xFFE0F2FE),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: isDark
-                        ? const Color(0xFF38BDF8).withValues(alpha: 0.65)
-                        : const Color(0xFF0284C7),
-                    width: 1.2,
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFF6D5DFC), Color(0xFF8B5CF6)],
                   ),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.22),
+                    width: 1,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFF8B5CF6).withValues(alpha: 0.35),
+                      blurRadius: 10,
+                      offset: const Offset(0, 3),
+                    ),
+                  ],
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -145,18 +159,14 @@ class SectionHeader extends StatelessWidget {
                         fontFamily: AppTypography.uiFont,
                         fontWeight: FontWeight.w700,
                         fontSize: AppTypography.seeAll,
-                        color: isDark
-                            ? const Color(0xFF7DD3FC)
-                            : const Color(0xFF0C4A6E),
+                        color: isDark ? Colors.white : Colors.white,
                       ),
                     ),
                     const SizedBox(width: 4),
                     Icon(
                       Icons.arrow_forward_ios_rounded,
                       size: 10,
-                      color: isDark
-                          ? const Color(0xFF7DD3FC)
-                          : const Color(0xFF0C4A6E),
+                      color: isDark ? Colors.white : Colors.white,
                     ),
                   ],
                 ),

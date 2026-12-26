@@ -380,14 +380,25 @@ class _BottomNav extends StatelessWidget {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
             decoration: BoxDecoration(
-              color: isThemeOne
-                  ? const Color(0xFF091428).withValues(alpha: 0.85)
-                  : Colors.white.withValues(alpha: 0.92),
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: isThemeOne
+                    ? [
+                        const Color(0xFF241547).withValues(alpha: 0.88),
+                        const Color(0xFF150C30).withValues(alpha: 0.88),
+                        const Color(0xFF1E103F).withValues(alpha: 0.88),
+                      ]
+                    : [
+                        Colors.white.withValues(alpha: 0.94),
+                        const Color(0xFFEDE9FE).withValues(alpha: 0.94),
+                      ],
+              ),
               borderRadius: BorderRadius.circular(AppRadius.xl),
               border: Border.all(
                 color: isThemeOne
-                    ? Colors.white.withValues(alpha: 0.10)
-                    : const Color(0xFFCBD5E1),
+                    ? const Color(0xFFA78BFA).withValues(alpha: 0.30)
+                    : const Color(0xFF8B5CF6).withValues(alpha: 0.28),
                 width: 1.0,
               ),
               boxShadow: [
@@ -458,10 +469,24 @@ class _NavTab extends StatelessWidget {
         curve: Curves.easeOutCubic,
         padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
         decoration: BoxDecoration(
-          color: isSelected
-              ? accentColor.withValues(alpha: isThemeOne ? 0.18 : 0.14)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(16),
+          gradient: isSelected
+              ? const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xFF6D5DFC), Color(0xFF8B5CF6), Color(0xFFEC4899)],
+                )
+              : null,
+          color: isSelected ? null : Colors.transparent,
+          borderRadius: BorderRadius.circular(22),
+          boxShadow: isSelected
+              ? [
+                  BoxShadow(
+                    color: const Color(0xFF8B5CF6).withValues(alpha: 0.40),
+                    blurRadius: 12,
+                    offset: const Offset(0, 4),
+                  ),
+                ]
+              : null,
           border: isSelected
               ? Border.all(
                   color: accentColor.withValues(alpha: isThemeOne ? 0.45 : 0.35),
@@ -479,7 +504,7 @@ class _NavTab extends StatelessWidget {
                 item.icon,
                 key: ValueKey('${item.label}_$isSelected'),
                 size: 22,
-                color: isSelected ? accentColor : inactiveColor,
+                color: isSelected ? Colors.white : inactiveColor,
               ),
             ),
             const SizedBox(height: 3),
@@ -488,7 +513,7 @@ class _NavTab extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.visible,
               style: TextStyle(
-                color: isSelected ? accentColor : inactiveColor,
+                color: isSelected ? Colors.white : inactiveColor,
                 fontFamily: AppTypography.uiFont,
                 fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
                 fontSize: 10,

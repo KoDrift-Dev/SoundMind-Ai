@@ -6,13 +6,7 @@ import '../constants/app_typography.dart';
 import 'glass_container.dart';
 
 /// Button variant — controls visual style.
-enum SmButtonVariant {
-  primary,
-  secondary,
-  ghost,
-  outline,
-  destructive,
-}
+enum SmButtonVariant { primary, secondary, ghost, outline, destructive }
 
 /// Full button system for SoundMind AI.
 ///
@@ -41,9 +35,9 @@ class SmButton extends StatefulWidget {
     this.accentColor,
     this.loading = false,
     this.enabled = true,
-  })  : label = '',
-        fullWidth = false,
-        small = true;
+  }) : label = '',
+       fullWidth = false,
+       small = true;
 
   final String label;
   final VoidCallback? onPressed;
@@ -88,7 +82,8 @@ class _SmButtonState extends State<SmButton>
   @override
   Widget build(BuildContext context) {
     final bool canPress = widget.enabled && !widget.loading;
-    final Color acc = widget.accentColor ?? Theme.of(context).colorScheme.primary;
+    final Color acc =
+        widget.accentColor ?? Theme.of(context).colorScheme.primary;
 
     return ScaleTransition(
       scale: _scale,
@@ -111,11 +106,11 @@ class _SmButtonState extends State<SmButton>
 
   Widget _buildBody(Color acc) {
     final double vPad = widget.small ? 8 : 13;
-    final double hPad = _isIconOnly ? (widget.small ? 10 : 14) : (widget.small ? 14 : 20);
+    final double hPad = _isIconOnly
+        ? (widget.small ? 10 : 14)
+        : (widget.small ? 14 : 20);
 
-    final Widget content = _isIconOnly
-        ? _buildIcon(acc)
-        : _buildLabel(acc);
+    final Widget content = _isIconOnly ? _buildIcon(acc) : _buildLabel(acc);
 
     switch (widget.variant) {
       case SmButtonVariant.primary:
@@ -123,13 +118,22 @@ class _SmButtonState extends State<SmButton>
           width: widget.fullWidth ? double.infinity : null,
           padding: EdgeInsets.symmetric(vertical: vPad, horizontal: hPad),
           decoration: BoxDecoration(
-            color: acc,
+            // Premium violet -> purple -> pink gradient, soft pill edge.
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFF6D5DFC), Color(0xFF8B5CF6), Color(0xFFEC4899)],
+            ),
             borderRadius: BorderRadius.circular(AppRadius.full),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.22),
+              width: 1,
+            ),
             boxShadow: [
               BoxShadow(
-                color: acc.withValues(alpha: 0.30),
-                blurRadius: 14,
-                offset: const Offset(0, 4),
+                color: const Color(0xFF8B5CF6).withValues(alpha: 0.42),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
               ),
             ],
           ),
@@ -157,8 +161,16 @@ class _SmButtonState extends State<SmButton>
           width: widget.fullWidth ? double.infinity : null,
           padding: EdgeInsets.symmetric(vertical: vPad, horizontal: hPad),
           decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                acc.withValues(alpha: 0.16),
+                const Color(0xFFEC4899).withValues(alpha: 0.10),
+              ],
+            ),
             borderRadius: BorderRadius.circular(AppRadius.full),
-            border: Border.all(color: acc.withValues(alpha: 0.50), width: 1.5),
+            border: Border.all(color: acc.withValues(alpha: 0.55), width: 1.2),
           ),
           child: content,
         );
@@ -182,7 +194,7 @@ class _SmButtonState extends State<SmButton>
 
   Widget _buildLabel(Color acc) {
     final bool isPrimary = widget.variant == SmButtonVariant.primary;
-    final Color fgColor = isPrimary ? Colors.black87 : acc;
+    final Color fgColor = isPrimary ? Colors.white : acc;
     return Row(
       mainAxisSize: MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
@@ -191,10 +203,7 @@ class _SmButtonState extends State<SmButton>
           SizedBox(
             width: 14,
             height: 14,
-            child: CircularProgressIndicator(
-              strokeWidth: 1.8,
-              color: fgColor,
-            ),
+            child: CircularProgressIndicator(strokeWidth: 1.8, color: fgColor),
           )
         else if (widget.icon != null) ...[
           Icon(widget.icon, size: 16, color: fgColor),
@@ -215,7 +224,7 @@ class _SmButtonState extends State<SmButton>
 
   Widget _buildIcon(Color acc) {
     final bool isPrimary = widget.variant == SmButtonVariant.primary;
-    final Color fgColor = isPrimary ? Colors.black87 : acc;
+    final Color fgColor = isPrimary ? Colors.white : acc;
     if (widget.loading) {
       return SizedBox(
         width: 18,

@@ -20,10 +20,9 @@ abstract final class SoundMindTheme {
   static Color surface(bool isThemeOne) =>
       isThemeOne ? AppColors.abyssSurface : AppColors.frostSurface;
 
-  static Color cardColor(bool isThemeOne) =>
-      isThemeOne
-          ? const Color(0xFF0E172A).withValues(alpha: 0.75)
-          : Colors.white.withValues(alpha: 0.98);
+  static Color cardColor(bool isThemeOne) => isThemeOne
+      ? const Color(0xFF1D1438).withValues(alpha: 0.78)
+      : Colors.white.withValues(alpha: 0.98);
 
   static Color elevated(bool isThemeOne) =>
       isThemeOne ? AppColors.abyssElevated : AppColors.frostElevated;
@@ -46,36 +45,31 @@ abstract final class SoundMindTheme {
   static Color textMuted(bool isThemeOne) =>
       isThemeOne ? const Color(0xFF94A3B8) : const Color(0xFF475569);
 
-  static Color glassBackground(bool isThemeOne) =>
-      isThemeOne
-          ? const Color(0xFF0D1527).withValues(alpha: 0.65)
-          : Colors.white.withValues(alpha: 0.98);
+  static Color glassBackground(bool isThemeOne) => isThemeOne
+      ? const Color(0xFF1B1236).withValues(alpha: 0.68)
+      : Colors.white.withValues(alpha: 0.98);
 
-  static Color glassBorder(bool isThemeOne) =>
-      isThemeOne
-          ? const Color(0xFF3898FF).withValues(alpha: 0.25)
-          : const Color(0xFF0284C7).withValues(alpha: 0.32);
+  static Color glassBorder(bool isThemeOne) => isThemeOne
+      ? const Color(0xFFA78BFA).withValues(alpha: 0.30)
+      : const Color(0xFF8B5CF6).withValues(alpha: 0.30);
 
-  static Color divider(bool isThemeOne) =>
-      isThemeOne
-          ? const Color(0xFF3898FF).withValues(alpha: 0.12)
-          : const Color(0xFF0284C7).withValues(alpha: 0.12);
-
+  static Color divider(bool isThemeOne) => isThemeOne
+      ? const Color(0xFFA78BFA).withValues(alpha: 0.14)
+      : const Color(0xFF8B5CF6).withValues(alpha: 0.14);
 
   // ──────────────────────── System UI Overlay ────────────────────────
 
-  static SystemUiOverlayStyle overlayStyle(bool isThemeOne) =>
-      isThemeOne
-          ? SystemUiOverlayStyle.light.copyWith(
-              statusBarColor: Colors.transparent,
-              systemNavigationBarColor: AppColors.abyssBase,
-              systemNavigationBarIconBrightness: Brightness.light,
-            )
-          : SystemUiOverlayStyle.dark.copyWith(
-              statusBarColor: Colors.transparent,
-              systemNavigationBarColor: AppColors.frostBase,
-              systemNavigationBarIconBrightness: Brightness.dark,
-            );
+  static SystemUiOverlayStyle overlayStyle(bool isThemeOne) => isThemeOne
+      ? SystemUiOverlayStyle.light.copyWith(
+          statusBarColor: Colors.transparent,
+          systemNavigationBarColor: AppColors.abyssBase,
+          systemNavigationBarIconBrightness: Brightness.light,
+        )
+      : SystemUiOverlayStyle.dark.copyWith(
+          statusBarColor: Colors.transparent,
+          systemNavigationBarColor: AppColors.frostBase,
+          systemNavigationBarIconBrightness: Brightness.dark,
+        );
 
   // ──────────────────────── ThemeData ────────────────────────
 
@@ -96,7 +90,7 @@ abstract final class SoundMindTheme {
             secondary: AppColors.abyssAccentSoft,
             surface: AppColors.abyssSurface,
             error: AppColors.error,
-            onPrimary: Colors.black87,
+            onPrimary: Colors.white,
             onSecondary: Colors.white,
             onSurface: Colors.white,
           )
@@ -169,12 +163,11 @@ abstract final class SoundMindTheme {
       // Chip
       chipTheme: ChipThemeData(
         backgroundColor: glassBackground(isDark),
-        side: BorderSide(
-          color: glassBorder(isDark),
-          width: 1,
-        ),
+        selectedColor: acc,
+        checkmarkColor: Colors.white,
+        side: BorderSide(color: glassBorder(isDark), width: 1),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadius.md),
+          borderRadius: BorderRadius.circular(AppRadius.full),
         ),
         labelStyle: TextStyle(
           fontFamily: AppTypography.uiFont,
@@ -201,7 +194,9 @@ abstract final class SoundMindTheme {
       // Slider
       sliderTheme: SliderThemeData(
         activeTrackColor: acc,
-        inactiveTrackColor: fg.withValues(alpha: AppOpacity.playerInactiveTrack),
+        inactiveTrackColor: fg.withValues(
+          alpha: AppOpacity.playerInactiveTrack,
+        ),
         thumbColor: acc,
         overlayColor: acc.withValues(alpha: 0.15),
         trackHeight: 3,
@@ -216,7 +211,9 @@ abstract final class SoundMindTheme {
 
       // Snack Bar
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: isDark ? const Color(0xFF1E293B) : const Color(0xFF0F172A),
+        backgroundColor: isDark
+            ? const Color(0xFF1E293B)
+            : const Color(0xFF0F172A),
         contentTextStyle: const TextStyle(
           fontFamily: AppTypography.uiFont,
           color: Colors.white,
@@ -232,13 +229,62 @@ abstract final class SoundMindTheme {
 
       // Bottom Sheet
       bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: isDark ? AppColors.abyssSurface : AppColors.frostSurface,
-        modalBackgroundColor: isDark ? AppColors.abyssSurface : AppColors.frostSurface,
+        backgroundColor: isDark
+            ? AppColors.abyssSurface
+            : AppColors.frostSurface,
+        modalBackgroundColor: isDark
+            ? AppColors.abyssSurface
+            : AppColors.frostSurface,
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.xl)),
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(AppRadius.xl),
+          ),
         ),
         dragHandleColor: isDark ? Colors.white24 : Colors.black12,
         showDragHandle: true,
+      ),
+
+      // Buttons — soft pill edges, premium violet (KoDrift-style)
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: acc,
+          foregroundColor: Colors.white,
+          elevation: 0,
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadius.full),
+          ),
+        ),
+      ),
+      elevatedButtonTheme: ElevatedButtonThemeData(
+        style: ElevatedButton.styleFrom(
+          backgroundColor: acc,
+          foregroundColor: Colors.white,
+          elevation: 0,
+          shadowColor: acc.withValues(alpha: 0.4),
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadius.full),
+          ),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: acc,
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+          side: BorderSide(color: acc.withValues(alpha: 0.55), width: 1.2),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadius.full),
+          ),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: acc,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadius.full),
+          ),
+        ),
       ),
 
       // Input Decoration
@@ -262,7 +308,10 @@ abstract final class SoundMindTheme {
           color: fg.withValues(alpha: AppOpacity.textHint),
           fontSize: AppTypography.bodyM,
         ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 14,
+        ),
       ),
     );
   }

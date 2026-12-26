@@ -5711,11 +5711,19 @@ class HomeTabBar extends StatelessWidget {
         height: 50,
         padding: const EdgeInsets.all(4),
         decoration: BoxDecoration(
-          color: isDark ? const Color(0xFF141826) : Colors.white,
-          borderRadius: BorderRadius.circular(18),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: isDark
+                ? const [Color(0xFF241547), Color(0xFF150C30), Color(0xFF1E103F)]
+                : const [Color(0xFFFFFFFF), Color(0xFFEDE9FE), Color(0xFFFDF2F8)],
+          ),
+          borderRadius: BorderRadius.circular(26),
           border: Border.all(
-            color: isDark ? const Color(0xFF262E44) : const Color(0xFFD6DFE8),
-            width: 1.4,
+            color: isDark
+                ? const Color(0xFFA78BFA).withValues(alpha: 0.32)
+                : const Color(0xFF8B5CF6).withValues(alpha: 0.28),
+            width: 1.2,
           ),
           boxShadow: [
             BoxShadow(
@@ -5736,7 +5744,7 @@ class HomeTabBar extends StatelessWidget {
               isSelected: selectedIndex == 0,
               activeColor: accentColor,
               activeGradient: const LinearGradient(
-                colors: [Color(0xFF0284C7), Color(0xFF8B5CF6)],
+                colors: [Color(0xFF6D5DFC), Color(0xFF8B5CF6), Color(0xFFEC4899)],
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
               ),
@@ -5749,6 +5757,11 @@ class HomeTabBar extends StatelessWidget {
                 icon: Icons.cloud_off_rounded,
                 isSelected: selectedIndex == 1,
                 activeColor: accentColor,
+                activeGradient: const LinearGradient(
+                  colors: [Color(0xFF5B4BDB), Color(0xFF7C5CFC), Color(0xFFA78BFA)],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
                 onTap: () => onTabChanged(1),
               ),
             ],
@@ -5758,6 +5771,11 @@ class HomeTabBar extends StatelessWidget {
               icon: Icons.language_rounded,
               isSelected: selectedIndex == 2,
               activeColor: onlineAccent,
+              activeGradient: const LinearGradient(
+                colors: [Color(0xFF6D5DFC), Color(0xFF8B5CF6), Color(0xFF22D3EE)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
               onTap: () => onTabChanged(2),
             ),
           ],
@@ -5798,11 +5816,11 @@ class _HomeTabItem extends StatelessWidget {
           decoration: BoxDecoration(
             gradient: isSelected ? activeGradient : null,
             color: isSelected ? (activeGradient == null ? activeColor : null) : Colors.transparent,
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(20),
             boxShadow: isSelected
                 ? [
                     BoxShadow(
-                      color: (activeGradient != null ? const Color(0xFF0284C7) : activeColor)
+                      color: (activeGradient != null ? const Color(0xFF8B5CF6) : activeColor)
                           .withValues(alpha: 0.38),
                       blurRadius: 10,
                       offset: const Offset(0, 3),

@@ -7,10 +7,13 @@ import '../constants/app_radius.dart';
 enum GlassTier {
   /// Hairline tint — nested/inset surfaces
   subtle,
+
   /// Standard card/tile — primary glass surface
   primary,
+
   /// Stronger card — elevated secondary surface
   secondary,
+
   /// Floating elements — mini-player, bottom nav, modals
   floating,
 }
@@ -52,6 +55,7 @@ class GlassContainer extends StatelessWidget {
   final double borderWidth;
   final List<BoxShadow>? shadows;
   final Clip clipBehavior;
+
   /// If null, defaults to true only for [GlassTier.floating] to ensure 60+ FPS scrolling.
   final bool? enableBlur;
 
@@ -77,27 +81,52 @@ class GlassContainer extends StatelessWidget {
     }
 
     final double effectiveBgAlpha = backgroundAlpha ?? defaultBgAlpha;
-    final Color effectiveBaseColor = backgroundColor ??
+    final Color effectiveBaseColor =
+        backgroundColor ??
         (isDarkMode ? const Color(0xFF091428) : Colors.white);
     final resolvedBg = effectiveBaseColor.withValues(alpha: effectiveBgAlpha);
 
     // Neon glowing border color (Dark: Electric Blue #3898FF / Light: Azure #0284C7)
-    final resolvedBorderColor = borderColor ??
+    final resolvedBorderColor =
+        borderColor ??
         (isDarkMode
-            ? const Color(0xFF3898FF).withValues(alpha: 0.38)
-            : const Color(0xFF0284C7).withValues(alpha: 0.35));
+            ? const Color(0xFFA78BFA).withValues(alpha: 0.34)
+            : const Color(0xFF8B5CF6).withValues(alpha: 0.30));
 
     final bool shouldApplyBlur = enableBlur ?? (tier == GlassTier.floating);
 
     final innerContainer = Container(
       padding: padding,
       decoration: BoxDecoration(
-        color: resolvedBg,
-        borderRadius: BorderRadius.circular(borderRadius),
-        border: Border.all(
-          color: resolvedBorderColor,
-          width: borderWidth,
+        // Soft diagonal gradient panel (never flat solid) — KoDrift-style.
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: backgroundColor != null
+              ? [
+                  resolvedBg,
+                  resolvedBg.withValues(alpha: effectiveBgAlpha * 0.55),
+                ]
+              : isDarkMode
+              ? [
+                  const Color(
+                    0xFF2A1B52,
+                  ).withValues(alpha: effectiveBgAlpha + 0.16),
+                  const Color(
+                    0xFF150C30,
+                  ).withValues(alpha: effectiveBgAlpha + 0.08),
+                  const Color(
+                    0xFF1E103F,
+                  ).withValues(alpha: effectiveBgAlpha + 0.12),
+                ]
+              : [
+                  Colors.white.withValues(alpha: 0.92),
+                  const Color(0xFFEDE9FE).withValues(alpha: 0.88),
+                  const Color(0xFFFDF2F8).withValues(alpha: 0.90),
+                ],
         ),
+        borderRadius: BorderRadius.circular(borderRadius),
+        border: Border.all(color: resolvedBorderColor, width: borderWidth),
       ),
       child: child,
     );
@@ -108,7 +137,8 @@ class GlassContainer extends StatelessWidget {
         height: height,
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(borderRadius),
-          boxShadow: shadows ??
+          boxShadow:
+              shadows ??
               [
                 // Ambient drop shadow
                 BoxShadow(
@@ -121,8 +151,8 @@ class GlassContainer extends StatelessWidget {
                 // Electric Blue Corner Glow Aura
                 BoxShadow(
                   color: isDarkMode
-                      ? const Color(0xFF00D2FF).withValues(alpha: 0.20)
-                      : const Color(0xFF0284C7).withValues(alpha: 0.14),
+                      ? const Color(0xFF8B5CF6).withValues(alpha: 0.22)
+                      : const Color(0xFF8B5CF6).withValues(alpha: 0.16),
                   blurRadius: 16,
                   spreadRadius: 0,
                 ),
