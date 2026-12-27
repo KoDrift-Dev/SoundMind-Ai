@@ -6,7 +6,6 @@ import '../core/constants/app_typography.dart';
 import '../core/widgets/themed_icon.dart';
 import '../services/audio_scanner_service.dart';
 import '../services/user_preferences_service.dart';
-import 'genre_onboarding_screen.dart';
 import 'main_navigation.dart';
 import 'welcome_onboarding_screen.dart';
 
@@ -158,10 +157,9 @@ class _SplashScreenState extends State<SplashScreen>
         UserPreferencesService.instance.hasCompletedGenreOnboarding;
 
     final Widget targetScreen;
-    if (!isOnboarded) {
+    // One-page onboarding covers name + theme + genres together.
+    if (!isOnboarded || !isGenreOnboarded) {
       targetScreen = const WelcomeOnboardingScreen();
-    } else if (!isGenreOnboarded) {
-      targetScreen = const GenreOnboardingScreen();
     } else {
       targetScreen = MainNavigation(key: MainNavigation.navKey);
     }
