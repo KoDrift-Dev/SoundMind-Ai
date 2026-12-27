@@ -935,19 +935,34 @@ class AudioPlayerService extends ChangeNotifier {
             TasteProfileService.instance.personalizedQueries(max: 3),
         attempt: attempt,
       );
+      // Map each genre query back to its genre so marker genres
+      // (Coke Studio, Qawali...) only queue songs that actually
+      // belong to them, same rule as the feed sections.
+      final preferredGenres =
+          UserPreferencesService.instance.getPreferredGenres();
+      String? genreForQuery(String query) {
+        for (final g in preferredGenres) {
+          if (YoutubeService.queryForGenre(g) == query) return g;
+        }
+        return null;
+      }
+
       var searches = 0;
       for (final query in plan) {
         if (candidates.where(isFresh).length >= 10 || searches >= 3) break;
         searches++;
         try {
+          final genre = genreForQuery(query);
           final results = await YoutubeService.instance.searchVideosPage(
             query,
             page: autoNextPageForAttempt(attempt),
+            targetGenre: genre,
           );
           final seen = candidates.map((c) => c.id).toSet();
           candidates = [
             ...candidates,
-            ...results.where((r) => !seen.contains(r.id)),
+            ...TasteProfileService.filterForGenre(results, genre)
+                .where((r) => !seen.contains(r.id)),
           ];
         } catch (_) {}
       }

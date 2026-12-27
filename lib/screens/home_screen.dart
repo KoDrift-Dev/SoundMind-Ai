@@ -519,10 +519,15 @@ class HomeScreen extends StatefulWidget {
         'Bollywood', 'Punjabi', 'Coke Studio', 'Pop', 'Qawali', 'Sufi',
         'Ghazal', 'Slow and Reverb', 'Lo-fi', 'Indie', 'Folk', 'Acoustic',
       ];
-      final remainingForDiscovery = desiDiscovery
-          .where((g) =>
-              eligibleGenres.contains(g) && !selectedGenres.contains(g))
-          .toList();
+      // Selected genres are the user's explicit choice: never dilute
+      // them with a random discovery genre (7 picks must rotate among
+      // themselves, not get an 8th unselected genre mixed in).
+      final remainingForDiscovery = normalizedPreferred.isNotEmpty
+          ? const <String>[]
+          : desiDiscovery
+              .where((g) =>
+                  eligibleGenres.contains(g) && !selectedGenres.contains(g))
+              .toList();
       if (remainingForDiscovery.isNotEmpty) {
         remainingForDiscovery.shuffle(random);
         selectedGenres.addAll(remainingForDiscovery.take(discoveryCount));
@@ -530,7 +535,9 @@ class HomeScreen extends StatefulWidget {
 
       // 6. Cold start (no genre selected, no history): latest
       // Bollywood + Pakistani trending mix, rotating within desi set.
-      final targetTotal = weightedCount + discoveryCount;
+      final targetTotal = normalizedPreferred.isNotEmpty
+          ? weightedCount
+          : weightedCount + discoveryCount;
       if (selectedGenres.length < targetTotal) {
         const coldStart = [
           'Bollywood', 'Punjabi', 'Coke Studio', 'Pop', 'Slow and Reverb',
@@ -1027,35 +1034,39 @@ class _HomeScreenState extends State<HomeScreen>
       // taste only when nothing selected; neither = generic universal
       // feed (latest Bollywood + Pakistani trending mix), never a
       // random discovery genre.
-      final featuredQuery = preferred.isNotEmpty
-          ? YoutubeService.queryForGenre(
-              preferred[rotation % preferred.length])
+      // Trending label + songs are ONE genre, rotating through every
+      // selected genre load by load (7 picks all get their turn).
+      // Featured takes the NEXT selected genre so the two top
+      // sections differ. Before, the label stayed on the first pick
+      // (Coke Studio) while Popular rotated general/other-genre
+      // queries — "Trending in Coke Studio" with zero Coke Studio
+      // songs (27 Dec screenshot).
+      final trending = taste.trendingSection(preferred, rotation: rotation);
+      _trendingLabel = trending.label;
+      final trendingGenre = trending.genre;
+      final featuredGenre = preferred.length > 1
+          ? preferred[(rotation + 1) % preferred.length]
+          : preferred.isNotEmpty
+              ? preferred.first
+              : null;
+      final featuredQuery = featuredGenre != null
+          ? YoutubeService.queryForGenre(featuredGenre)
           : personalized.isNotEmpty
               ? personalized[rotation % personalized.length]
               : _trendingQueryVariants[
                   rotation % _trendingQueryVariants.length];
-      final trending = taste.trendingSection(preferred);
-      _trendingLabel = trending.label;
-      final trendingPool = <String>{
-        ...trending.queries,
-        if (personalized.isEmpty) ..._trendingQueryVariants,
-      }.toList();
-      var popularQuery = trendingPool[rotation % trendingPool.length];
-      // Two top sections = two different categories, and when taste
-      // drives Featured, Popular keeps one universal trending slot —
-      // the feed is a mix of categories, never one genre/singer.
-      if (preferred.isEmpty && personalized.isNotEmpty) {
-        popularQuery =
-            _trendingQueryVariants[rotation % _trendingQueryVariants.length];
-      } else if (popularQuery == featuredQuery && trendingPool.length > 1) {
-        popularQuery =
-            trendingPool[(rotation + 1) % trendingPool.length];
-      }
+      // Popular = the Trending section: ONLY the labelled genre's
+      // queries (universal variants only on cold start, where the
+      // label itself is the universal mix).
+      final popularQuery = trendingGenre != null
+          ? trending.queries[rotation % trending.queries.length]
+          : _trendingQueryVariants[
+              rotation % _trendingQueryVariants.length];
 
       final featuredRaw = await _safeFeedSearch(
         _youtubeService.searchVideosPage(featuredQuery,
             page: 1,
-            targetGenre: 'Trending',
+            targetGenre: featuredGenre ?? 'Trending',
             priority: true,
             forceRefresh: true),
         'Featured "$featuredQuery"',
@@ -1064,7 +1075,7 @@ class _HomeScreenState extends State<HomeScreen>
       final popularRaw = await _safeFeedSearch(
         _youtubeService.searchVideosPage(popularQuery,
             page: 1,
-            targetGenre: 'Trending',
+            targetGenre: trendingGenre ?? 'Trending',
             priority: true,
             forceRefresh: true),
         'Popular "$popularQuery"',
@@ -1073,12 +1084,17 @@ class _HomeScreenState extends State<HomeScreen>
 
       final featuredCombined = dedupeSameSongs(
         _suppressRecentVariants(_dropPreviouslyShown(
-            taste.rankOnline(featuredRaw), 8, _lastFeedOnlineIds)),
+            taste.rankOnline(TasteProfileService.filterForGenre(
+                featuredRaw, featuredGenre)),
+            8,
+            _lastFeedOnlineIds)),
         titleOf: (t) => t.title, artistOf: (t) => t.artist,
       );
       final popularCombined = dedupeSameSongs(
         _suppressRecentVariants(_dropPreviouslyShown(
-            taste.rankOnline(popularRaw, sourceBoost: 6),
+            taste.rankOnline(
+                TasteProfileService.filterForGenre(popularRaw, trendingGenre),
+                sourceBoost: 6),
             8,
             _lastFeedOnlineIds)),
         titleOf: (t) => t.title,
@@ -1133,7 +1149,10 @@ class _HomeScreenState extends State<HomeScreen>
         if (!mounted || generation != _feedGeneration) return;
         final yourMusicCombined = dedupeSameSongs(
           _suppressRecentVariants(_dropPreviouslyShown(
-              taste.rankOnline(yourMusicRaw), 10, _lastFeedOnlineIds)),
+              taste.rankOnline(
+                  TasteProfileService.filterForGenre(yourMusicRaw, genre)),
+              10,
+              _lastFeedOnlineIds)),
           titleOf: (t) => t.title, artistOf: (t) => t.artist,
         );
 
@@ -1149,10 +1168,12 @@ class _HomeScreenState extends State<HomeScreen>
         final newReleasesRaw = await _safeFeedSearch(
           _youtubeService.searchVideosPage(
               preferred.isNotEmpty
-                  ? '${preferred.first} new songs 2026 latest releases'
+                  ? '${preferred[rotation % preferred.length]} new songs 2026 latest releases'
                   : newReleaseQueries[rotation % newReleaseQueries.length],
               page: 1,
-              targetGenre: 'Trending'),
+              targetGenre: preferred.isNotEmpty
+                  ? preferred[rotation % preferred.length]
+                  : 'Trending'),
           'New Releases',
         );
         if (!mounted || generation != _feedGeneration) return;
@@ -1222,7 +1243,8 @@ class _HomeScreenState extends State<HomeScreen>
           }).take(24).toList();
           _becauseArtist = becauseArtist;
           _topGenrePool = dedupeSameSongs(
-            _suppressRecentVariants(taste.rankOnline(topGenreResults)),
+            _suppressRecentVariants(taste.rankOnline(
+                TasteProfileService.filterForGenre(topGenreResults, topGenre))),
             titleOf: (t) => t.title, artistOf: (t) => t.artist,
           ).take(24).toList();
           _topGenreLabel = topGenre;
@@ -1266,7 +1288,10 @@ class _HomeScreenState extends State<HomeScreen>
     try {
       final taste = TasteProfileService.instance;
       await taste.ensureLoaded();
-      final queries = taste.personalizedQueries();
+      final preferred = UserPreferencesService.instance.getPreferredGenres();
+      final queries = preferred.isNotEmpty
+          ? preferred.map(YoutubeService.queryForGenre).toList()
+          : taste.personalizedQueries();
       final effective = queries.isNotEmpty
           ? queries
           : const [
@@ -1531,7 +1556,7 @@ class _HomeScreenState extends State<HomeScreen>
                 targetGenre: genre),
             'Mix seed "$genre"',
           );
-          for (final t in results) {
+          for (final t in TasteProfileService.filterForGenre(results, genre)) {
             final before = seeds.length;
             addSeed(t, genre);
             if (seeds.length > before) break;
@@ -1594,13 +1619,26 @@ class _HomeScreenState extends State<HomeScreen>
   /// The base query for the Singles list (Online tab). Shared by
   /// [_loadSingles] and [_loadMoreSingles] so "load more" continues the
   /// same search instead of a different one.
+  int _singlesRotation = 0;
+
+  /// Genre the current Singles list must match (strict-marker
+  /// filtering): the tapped pill, or for 'All' the rotating selected
+  /// genre behind the query. Null = universal mix, no filtering.
+  String? _singlesGenre() {
+    if (_selectedSinglesGenre != 'All') return _selectedSinglesGenre;
+    final preferred = UserPreferencesService.instance.getPreferredGenres();
+    return TasteProfileService.instance
+        .trendingSection(preferred, rotation: _singlesRotation)
+        .genre;
+  }
+
   String _singlesQuery() {
     final preferred = UserPreferencesService.instance.getPreferredGenres();
     if (_selectedSinglesGenre == 'All') {
-      // Same taste rules as Trending: user's genre/search/listening
-      // first, general mix only on cold start.
+      // Same taste rules as Trending, rotating through every selected
+      // genre on each refresh; general mix only on cold start.
       return TasteProfileService.instance
-          .trendingSection(preferred)
+          .trendingSection(preferred, rotation: _singlesRotation)
           .queries
           .first;
     }
@@ -1611,6 +1649,7 @@ class _HomeScreenState extends State<HomeScreen>
     if (!mounted) return;
     await AudioPlayerService.instance.ensurePlayedHistoryLoaded();
     final genreAtStart = _selectedSinglesGenre;
+    if (refresh) _singlesRotation++;
     if (refresh) {
       setState(() {
         _singlesPage = 0;
@@ -1634,7 +1673,7 @@ class _HomeScreenState extends State<HomeScreen>
       var results = await _safeFeedSearch(
         _youtubeService.searchVideosPage(_singlesQuery(),
             page: page,
-            targetGenre: _selectedSinglesGenre,
+            targetGenre: _singlesGenre() ?? _selectedSinglesGenre,
             priority: true,
             forceRefresh: refresh),
         'Singles',
@@ -1643,7 +1682,7 @@ class _HomeScreenState extends State<HomeScreen>
       // genre, drop it instead of showing wrong-genre songs.
       if (!mounted || genreAtStart != _selectedSinglesGenre) return;
       var effectivePage = page;
-      if (results.isEmpty && genreAtStart == 'All') {
+      if (results.isEmpty && genreAtStart == 'All' && _singlesGenre() == null) {
         // Still nothing from search: seed from the feed pools the
         // user can already see, instead of "No singles available"
         // while Trending above is full of songs.
@@ -1658,8 +1697,10 @@ class _HomeScreenState extends State<HomeScreen>
 
       if (mounted) {
         final fresh = dedupeSameSongs(
-          _suppressRecentVariants(
-              _dropPreviouslyShown(results, 8, _lastSinglesIds)),
+          _suppressRecentVariants(_dropPreviouslyShown(
+              TasteProfileService.filterForGenre(results, _singlesGenre()),
+              8,
+              _lastSinglesIds)),
           titleOf: (t) => t.title,
           artistOf: (t) => t.artist,
           avoidTitles: [
@@ -1714,15 +1755,16 @@ class _HomeScreenState extends State<HomeScreen>
         final more = await _safeFeedSearch(
           _youtubeService.searchVideosPage(_singlesQuery(),
               page: page,
-              targetGenre: _selectedSinglesGenre,
+              targetGenre: _singlesGenre() ?? _selectedSinglesGenre,
               priority: true),
           'Singles more',
         );
         if (!mounted || genreAtStart != _selectedSinglesGenre) return;
         final existingIds = _singles.map((s) => s.id).toSet();
         final filtered = dedupeSameSongs(
-          _suppressRecentVariants(
-              more.where((s) => !existingIds.contains(s.id)).toList()),
+          _suppressRecentVariants(TasteProfileService.filterForGenre(
+              more.where((s) => !existingIds.contains(s.id)).toList(),
+              _singlesGenre())),
           titleOf: (t) => t.title, artistOf: (t) => t.artist,
           avoidTitles: _singles.reversed.take(60).map((t) => t.title).toList(),
         );
@@ -2407,13 +2449,10 @@ class _HomeScreenState extends State<HomeScreen>
         onPlaySelected: widget.onPlaySelected,
         isShuffling: _isShuffling,
         onShuffleAll: _handleShuffleAll,
-        trendingTracks: () {
-          final seen = <String>{};
-          return [..._popularOnlinePool, ..._featuredOnlinePool, ..._onlineFeedPool]
-              .where((t) => seen.add(t.id))
-              .take(24)
-              .toList();
-        }(),
+        // ONLY the pool fetched for the labelled genre. Mixing in
+        // Featured/feed pools put other genres' songs under the
+        // "Trending in <genre>" heading (27 Dec screenshot).
+        trendingTracks: _popularOnlinePool.take(24).toList(),
         trendingLabel: _trendingLabel,
         isFeedLoading: _isMixesLoading || _isSinglesLoading,
         mixes: _mixes,

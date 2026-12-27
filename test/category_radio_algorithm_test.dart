@@ -143,4 +143,51 @@ void main() {
     expect(parsed.first['title'], 'Seed Song');
     expect(parsed.first['durationSec'], 204);
   });
+
+  test('trending label and queries rotate through all 7 selected genres',
+      () {
+    final taste = TasteProfileService.instance;
+    const seven = [
+      'Coke Studio', 'Punjabi', 'Bollywood', 'Qawali',
+      'Sufi', 'Ghazal', 'Lo-fi',
+    ];
+    final labels = <String>{};
+    for (var rotation = 0; rotation < seven.length; rotation++) {
+      final section = taste.trendingSection(seven, rotation: rotation);
+      // Label genre == query genre, every rotation.
+      expect(section.genre, seven[rotation]);
+      expect(section.label, 'Trending in ${seven[rotation]}');
+      expect(
+          section.queries.first.toLowerCase().replaceAll('-', ''),
+          contains(seven[rotation]
+              .toLowerCase()
+              .split(' ')
+              .first
+              .replaceAll('-', '')));
+      labels.add(section.label);
+    }
+    expect(labels.length, 7, reason: 'every selected genre gets a turn');
+  });
+
+  test('Coke Studio section only keeps verifiable Coke Studio songs', () {
+    // Screenshot 27 Dec: "Trending in Coke Studio" full of general
+    // trending songs. Marker genres must filter those out.
+    expect(
+        TasteProfileService.matchesGenre(
+            'Majboor | Sheheryar Rehan', 'Sheheryar Rehan', 'Coke Studio'),
+        isFalse);
+    expect(
+        TasteProfileService.matchesGenre(
+            'Pasoori | Coke Studio Season 14', 'Ali Sethi', 'Coke Studio'),
+        isTrue);
+    expect(
+        TasteProfileService.matchesGenre(
+            'Afreen Afreen', 'Coke Studio Pakistan', 'Coke Studio'),
+        isTrue);
+    // Broad genres are query-bound, never title-filtered away.
+    expect(
+        TasteProfileService.matchesGenre(
+            'Majboor', 'Sheheryar Rehan', 'Bollywood'),
+        isTrue);
+  });
 }

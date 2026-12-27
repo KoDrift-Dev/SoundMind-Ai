@@ -242,6 +242,67 @@ class TasteProfileService {
   static String queryForCategory(String category) =>
       _categoryQueries[category] ?? YoutubeService.queryForGenre(category);
 
+  /// Genres whose songs carry a verifiable marker in title/channel
+  /// (e.g. every real Coke Studio upload says "Coke Studio"). For
+  /// these, a section labelled with the genre must ONLY show songs
+  /// that actually match it — search results for the genre query
+  /// still return general trending songs, which is how "Trending in
+  /// Coke Studio" ended up full of non-Coke-Studio songs (27 Dec).
+  /// Broad genres (Bollywood, Punjabi, Pop...) have no such marker
+  /// in most titles, so they are bound by query, not filtered here.
+  static const Set<String> strictMarkerGenres = {
+    'coke studio', 'qawali', 'ghazal', 'sufi', 'lo-fi',
+    'slow and reverb', 'acoustic', 'folk', 'classical',
+    'instrumental', 'devotional',
+  };
+
+  static bool isStrictMarkerGenre(String? genre) =>
+      genre != null &&
+      strictMarkerGenres.contains(genre.trim().toLowerCase());
+
+  /// True when [title]/[artist] verifiably belong to [genre].
+  /// Non-strict genres always pass (query-bound, see above).
+  static bool matchesGenre(String title, String artist, String? genre) {
+    if (!isStrictMarkerGenre(genre)) return true;
+    final g = genre!.trim().toLowerCase();
+    final categories =
+        classifyCategories(title, artist).map((c) => c.toLowerCase());
+    if (categories.contains(g)) return true;
+    final text = '$title $artist'.toLowerCase();
+    // Marker spellings the category signals may miss.
+    if (g == 'coke studio') return text.contains('coke studio');
+    if (g == 'lo-fi') {
+      return text.contains('lofi') ||
+          text.contains('lo-fi') ||
+          text.contains('lo fi');
+    }
+    if (g == 'slow and reverb') {
+      return text.contains('slowed') || text.contains('reverb');
+    }
+    if (g == 'classical') {
+      return text.contains('classical') ||
+          text.contains('raag') ||
+          text.contains('sangeet');
+    }
+    if (g == 'instrumental') return text.contains('instrumental');
+    if (g == 'devotional') {
+      return text.contains('devotional') ||
+          text.contains('naat') ||
+          text.contains('hamd');
+    }
+    return text.contains(g);
+  }
+
+  /// Drop songs that do not verifiably belong to [genre] (strict
+  /// marker genres only; other genres pass through untouched).
+  static List<OnlineSearchResult> filterForGenre(
+      List<OnlineSearchResult> pool, String? genre) {
+    if (!isStrictMarkerGenre(genre)) return pool;
+    return pool
+        .where((t) => matchesGenre(t.title, t.artist, genre))
+        .toList();
+  }
+
   void _bump(Map<String, double> map, String key, double delta,
       {double cap = 60.0}) {
     final k = key.trim().toLowerCase();
@@ -536,18 +597,23 @@ class TasteProfileService {
   /// follow the user's top genre, then their onboarding picks, then
   /// their searches / most-listened artist. Only with no signal at
   /// all does it stay the general Pakistan & Bollywood mix.
-  ({String label, List<String> queries}) trendingSection(
-      List<String> preferredGenres) {
+  /// [rotation] cycles through ALL selected genres (7 picks = each
+  /// load features the next one), and the label + queries always
+  /// name the SAME genre. Before, the label was pinned to the first
+  /// pick (Coke Studio) while the songs rotated through other
+  /// genres'/general queries — label said Coke Studio, no song was.
+  ({String label, List<String> queries, String? genre}) trendingSection(
+      List<String> preferredGenres, {int rotation = 0}) {
     // Selected genre (onboarding/settings) beats learned taste: if the
-    // user picked a genre, the feed must follow it (26 Dec report).
+    // user picked genres, the feed must follow them (26 Dec report).
     if (preferredGenres.isNotEmpty) {
-      final g = preferredGenres.first;
+      final g = preferredGenres[rotation % preferredGenres.length];
       return (
         label: 'Trending in $g',
+        genre: g,
         queries: [
           YoutubeService.queryForGenre(g),
-          if (preferredGenres.length > 1)
-            YoutubeService.queryForGenre(preferredGenres[1]),
+          'new $g songs latest hits',
         ],
       );
     }
@@ -555,6 +621,7 @@ class TasteProfileService {
     if (genre != null) {
       return (
         label: 'Trending in $genre',
+        genre: genre,
         queries: [
           queryForCategory(genre),
           'new $genre songs latest hits',
@@ -564,6 +631,7 @@ class TasteProfileService {
     // No artist/search-driven trending: category or universal only.
     return (
       label: 'Trending in Pakistan & Bollywood',
+      genre: null,
       queries: const [
         'trending Pakistani and Indian hit songs latest',
         'latest Bollywood Pakistani viral hit songs',
