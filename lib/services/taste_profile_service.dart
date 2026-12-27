@@ -593,44 +593,23 @@ class TasteProfileService {
     return queries.toSet().take(max).toList();
   }
 
-  /// Dynamic Trending section for the Online tab: label + queries
-  /// follow the user's top genre, then their onboarding picks, then
-  /// their searches / most-listened artist. Only with no signal at
-  /// all does it stay the general Pakistan & Bollywood mix.
-  /// [rotation] cycles through ALL selected genres (7 picks = each
-  /// load features the next one), and the label + queries always
-  /// name the SAME genre. Before, the label was pinned to the first
-  /// pick (Coke Studio) while the songs rotated through other
-  /// genres'/general queries — label said Coke Studio, no song was.
+  /// Online heading is always just "Trending" (27 Dec): the songs
+  /// under it are the user's genre MIX (selected genres interleaved,
+  /// universal = all genres), never one specific genre. Queries are
+  /// the candidate sources for that mix.
   ({String label, List<String> queries, String? genre}) trendingSection(
       List<String> preferredGenres, {int rotation = 0}) {
-    // Selected genre (onboarding/settings) beats learned taste: if the
-    // user picked genres, the feed must follow them (26 Dec report).
     if (preferredGenres.isNotEmpty) {
-      final g = preferredGenres[rotation % preferredGenres.length];
       return (
-        label: 'Trending in $g',
-        genre: g,
+        label: 'Trending',
+        genre: null,
         queries: [
-          YoutubeService.queryForGenre(g),
-          'new $g songs latest hits',
+          for (final g in preferredGenres) YoutubeService.queryForGenre(g),
         ],
       );
     }
-    final genre = topGenreLabel;
-    if (genre != null) {
-      return (
-        label: 'Trending in $genre',
-        genre: genre,
-        queries: [
-          queryForCategory(genre),
-          'new $genre songs latest hits',
-        ],
-      );
-    }
-    // No artist/search-driven trending: category or universal only.
     return (
-      label: 'Trending in Pakistan & Bollywood',
+      label: 'Trending',
       genre: null,
       queries: const [
         'trending Pakistani and Indian hit songs latest',

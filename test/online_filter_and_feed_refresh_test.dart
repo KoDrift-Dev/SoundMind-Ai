@@ -33,7 +33,7 @@ void main() {
       expect(YoutubeService.isLikelyNonMusicTitle('Queen - Bohemian Rhapsody (Remastered 2011)'), isFalse);
       expect(YoutubeService.isLikelyNonMusicTitle('The Weeknd - Blinding Lights'), isFalse);
       expect(YoutubeService.isLikelyNonMusicTitle('Acoustic Guitar Instrumental Melodies'), isFalse);
-      expect(YoutubeService.isLikelyNonMusicTitle('Coke Studio Season 14 - Pasoori'), isTrue); // "Season 14" matches episode heuristic, accepted trade-off
+      expect(YoutubeService.isLikelyNonMusicTitle('Coke Studio Season 14 - Pasoori'), isFalse); // music series season = song, not TV episode
       expect(YoutubeService.isLikelyNonMusicTitle('Pasoori - Ali Sethi x Shae Gill'), isFalse);
     });
 

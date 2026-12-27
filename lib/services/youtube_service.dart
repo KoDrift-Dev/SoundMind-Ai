@@ -444,7 +444,7 @@ class YoutubeService {
     'EDM': 'Bollywood Punjabi EDM remix party songs latest',
     'Bollywood': 'latest Bollywood hit songs new',
     'Hollywood': 'latest English pop hit songs 2026 trending',
-    'Coke Studio': 'Coke Studio Pakistan hit songs',
+    'Coke Studio': 'Coke Studio Pakistan songs',
     'Punjabi': 'Punjabi hit songs Pakistani Indian',
     'Indie': 'Pakistani indie Indian indie songs latest',
     'Acoustic': 'acoustic unplugged Urdu Hindi Bollywood songs',
@@ -541,9 +541,23 @@ class YoutubeService {
     return false;
   }
 
-  static bool isLikelyNonMusicTitle(String title) {
+  static bool isLikelyNonMusicTitle(String title,
+      {String? targetGenre, String? query}) {
     if (title.isEmpty) return false;
+    // Music series use season/episode words for SONGS: "Pasoori |
+    // Coke Studio Season 14" is a song, not a TV episode. Filtering
+    // it made Coke Studio Singles come back empty (27 Dec report)
+    // even though YouTube search is full of Coke Studio songs.
+    final context =
+        '$title ${targetGenre ?? ''} ${query ?? ''}'.toLowerCase();
+    final musicSeries = context.contains('coke studio');
     for (final pattern in nonMusicTitlePatterns) {
+      if (musicSeries &&
+          (pattern.pattern.contains('season') ||
+              pattern.pattern.contains('episode') ||
+              pattern.pattern.contains('ep(?:isode)'))) {
+        continue;
+      }
       if (pattern.hasMatch(title)) {
         return true;
       }
@@ -597,12 +611,20 @@ class YoutubeService {
     for (final v in videos) {
       if (v.duration == null) continue;
       final sec = v.duration!.inSeconds;
-      if (sec < 60 || sec > 1200) continue;
+      // Long-form genres (qawali/ghazal/sufi/classical...) legitimately
+      // run past 20 minutes; capping them at 1200s emptied those
+      // genre lists. Compilation rules still apply on top.
+      final longForm =
+          longFormGenres.contains((targetGenre ?? '').trim().toLowerCase());
+      if (sec < 60 || sec > (longForm ? 3600 : 1200)) continue;
       if (isCompilation(v.title, sec,
           targetGenre: targetGenre, query: query)) {
         continue;
       }
-      if (isLikelyNonMusicTitle(v.title)) continue;
+      if (isLikelyNonMusicTitle(v.title,
+          targetGenre: targetGenre, query: query)) {
+        continue;
+      }
       if (!allowDevotional &&
             (hasNegativeKeywords(v.title) || hasNegativeKeywords(v.author))) {
           continue;

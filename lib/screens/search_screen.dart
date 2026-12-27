@@ -16,6 +16,7 @@ import '../models/track.dart';
 import '../repositories/audio_repository.dart';
 import '../services/audio_library_service.dart';
 import '../services/taste_profile_service.dart';
+import '../services/feed_mix.dart';
 import '../widgets/track_artwork.dart';
 import '../widgets/premium_pill.dart';
 import '../online/models/online_search_result.dart';
@@ -424,11 +425,34 @@ class _SearchScreenState extends State<SearchScreen>
     } catch (_) {}
   }
 
+  int _browseRotation = 0;
+  int _browseGenreCursor = 0;
+
+  List<String> _browseEffectiveGenres() => effectiveFeedGenres(
+        preferredGenres:
+            UserPreferencesService.instance.getPreferredGenres(),
+        eligibleGenres:
+            kBrowseGenres.where((g) => g != 'All' && g != 'Trending').toList(),
+      );
+
+  Future<List<OnlineSearchResult>> _fetchBrowseGenre(
+      String genre, int rotation,
+      {int page = 1}) async {
+    final query = genreQueryForRotation(genre, rotation);
+    final raw = page <= 1
+        ? await _youtubeService.searchBrowse(query, targetGenre: genre)
+        : await _youtubeService.searchVideosPage(query,
+            page: page, targetGenre: genre, priority: true);
+    return TasteProfileService.filterForGenre(raw, genre);
+  }
+
   Future<void> _loadBrowseFeed(String genre, {bool loadMore = false}) async {
     if (loadMore) {
       if (_isBrowseLoadingMore || _isBrowseLoading) return;
       setState(() => _isBrowseLoadingMore = true);
     } else {
+      _browseRotation++;
+      _browseGenreCursor = 0;
       setState(() {
         _isBrowseLoading = true;
         _browseError = null;
@@ -438,23 +462,56 @@ class _SearchScreenState extends State<SearchScreen>
 
     List<OnlineSearchResult>? results;
     dynamic lastError;
-
     try {
-      if (loadMore) {
-        results = await _youtubeService.loadMoreBrowse();
-      } else {
-        final String query;
-        if (genre == 'All' || genre == 'Trending') {
-          final preferred = UserPreferencesService.instance.getPreferredGenres();
-          if (preferred.isNotEmpty) {
-            query = '${preferred.take(3).join(" ")} hits music';
-          } else {
-            query = 'latest Bollywood Pakistani trending hit songs';
+      if (genre == 'All' || genre == 'Trending') {
+        // Browse "All" follows the same rule as Home/Online:
+        // selected genres interleaved, universal = all genres in
+        // rotating windows. Never one combined query / one genre.
+        final effective = _browseEffectiveGenres();
+        if (!loadMore) {
+          final window = genreWindow(effective, rotation: _browseRotation);
+          final pools = <String, List<OnlineSearchResult>>{};
+          for (var i = 0; i < window.length; i++) {
+            pools[window[i]] =
+                await _fetchBrowseGenre(window[i], _browseRotation + i);
+            if (!mounted || _selectedGenre != genre) return;
           }
+          _browseGenreCursor = window.length;
+          results = interleaveGenrePools(
+            poolsByGenre: pools,
+            genreOrder: window,
+            idOf: (t) => t.id,
+            titleOf: (t) => t.title,
+            artistOf: (t) => t.artist,
+            limit: 80,
+          );
         } else {
-          query = YoutubeService.queryForGenre(genre);
+          final g = effective[_browseGenreCursor % effective.length];
+          final page = 1 + (_browseGenreCursor ~/ effective.length);
+          _browseGenreCursor++;
+          results = await _fetchBrowseGenre(
+              g, _browseRotation + _browseGenreCursor,
+              page: page);
         }
-        results = await _youtubeService.searchBrowse(query, targetGenre: genre);
+      } else if (loadMore) {
+        _browsePage++;
+        results = await _fetchBrowseGenre(
+            genre, _browseRotation + _browsePage,
+            page: _browsePage + 1);
+      } else {
+        // Specific genre: retry variants until filled (Coke Studio
+        // must not come back empty while YouTube is full of it).
+        final collected = <OnlineSearchResult>[];
+        final ids = <String>{};
+        for (var attempt = 0; attempt < 3 && collected.length < 12; attempt++) {
+          final batch =
+              await _fetchBrowseGenre(genre, _browseRotation + attempt);
+          if (!mounted || _selectedGenre != genre) return;
+          for (final t in batch) {
+            if (ids.add(t.id)) collected.add(t);
+          }
+        }
+        results = collected;
       }
     } catch (e) {
       lastError = e;
@@ -462,7 +519,6 @@ class _SearchScreenState extends State<SearchScreen>
     }
 
     if (!mounted || _selectedGenre != genre) return;
-
     if (results != null) {
       setState(() {
         if (loadMore) {
@@ -474,9 +530,6 @@ class _SearchScreenState extends State<SearchScreen>
           _isBrowseLoadingMore = false;
           if (newResults.isNotEmpty) _browseEmptyPages = 0;
           if (newResults.isEmpty && ++_browseEmptyPages <= 3) {
-            // Duplicate-only page: keep walking (paced, capped) so
-            // the discovery feed does not stop early — but never
-            // loop requests forever at the true end.
             Future.delayed(const Duration(milliseconds: 700), () {
               if (mounted && _selectedGenre == genre) {
                 _loadBrowseFeed(genre, loadMore: true);
@@ -487,15 +540,7 @@ class _SearchScreenState extends State<SearchScreen>
           _browseResults = results!;
           _isBrowseLoading = false;
           _browseEmptyPages = 0;
-          if (results.length < 15 && results.isNotEmpty) {
-            Future.delayed(const Duration(milliseconds: 600), () {
-              if (mounted && _selectedGenre == genre) {
-                _loadBrowseFeed(genre, loadMore: true);
-              }
-            });
-          }
         }
-        debugPrint('Browse feed: genre="$genre", page=$_browsePage, count=${_browseResults.length}');
       });
     } else {
       setState(() {

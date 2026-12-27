@@ -144,29 +144,16 @@ void main() {
     expect(parsed.first['durationSec'], 204);
   });
 
-  test('trending label and queries rotate through all 7 selected genres',
-      () {
+  test('Online heading is just Trending, queries are the genre mix', () {
     final taste = TasteProfileService.instance;
     const seven = [
       'Coke Studio', 'Punjabi', 'Bollywood', 'Qawali',
       'Sufi', 'Ghazal', 'Lo-fi',
     ];
-    final labels = <String>{};
-    for (var rotation = 0; rotation < seven.length; rotation++) {
-      final section = taste.trendingSection(seven, rotation: rotation);
-      // Label genre == query genre, every rotation.
-      expect(section.genre, seven[rotation]);
-      expect(section.label, 'Trending in ${seven[rotation]}');
-      expect(
-          section.queries.first.toLowerCase().replaceAll('-', ''),
-          contains(seven[rotation]
-              .toLowerCase()
-              .split(' ')
-              .first
-              .replaceAll('-', '')));
-      labels.add(section.label);
-    }
-    expect(labels.length, 7, reason: 'every selected genre gets a turn');
+    final section = taste.trendingSection(seven);
+    expect(section.label, 'Trending');
+    expect(section.genre, isNull);
+    expect(section.queries.length, seven.length);
   });
 
   test('Coke Studio section only keeps verifiable Coke Studio songs', () {

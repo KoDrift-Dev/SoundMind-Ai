@@ -44,3 +44,23 @@ completion/skip/search/like.
 No genre + no history = universal Bollywood + Pakistani trending,
 mixes seeded from trending. Genres picked = those categories lead.
 One play teaches its category only; the singer cannot flood the feed.
+
+## Feed rule correction (27 Dec evening, user-specified)
+The plain rule now implemented in `lib/services/feed_mix.dart`:
+- Genres selected = the WHOLE auto feed (Home sections, Online
+  Trending/Singles "All", Search browse "All", Curated Mix seeds,
+  queue top-up) is an interleaved mix of exactly those genres.
+  3 picks => A B C A B C in every section; sections are disjoint
+  slices of one interleaved master, so no song repeats across
+  sections and no section is a single genre.
+- Online heading is just "Trending" — never "Trending in <genre>".
+- Universal (no picks) = mix across ALL genres in rotating
+  4-genre windows (Devotional only when explicitly picked), so
+  every genre gets its turn over refreshes without bursting search.
+- Refresh freshness: query variants rotate per genre, rotation and
+  a capped seen-ID history persist across restarts, seen songs are
+  excluded first and extra variants are fetched before repeats are
+  allowed back. No hardcoded seed songs.
+- Specific genre pill (e.g. Coke Studio) retries query variants /
+  pages until filled; "Coke Studio Season 14" titles are songs,
+  not TV episodes, and long-form genres are not capped at 20 min.

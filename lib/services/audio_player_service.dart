@@ -17,6 +17,7 @@ import 'youtube_service.dart';
 import 'local_stream_proxy.dart';
 import 'queue_mix.dart';
 import 'taste_profile_service.dart';
+import 'feed_mix.dart';
 import 'sponsorblock_service.dart';
 import 'user_preferences_service.dart';
 
@@ -926,26 +927,33 @@ class AudioPlayerService extends ChangeNotifier {
       // each attempt so an exhausted page-1 pool never empties the
       // queue. Searches stay calm/serial (search slot), max 3.
       final attempt = _autoNextAttempt++;
-      final plan = buildAutoNextQueryPlan(
-        genreQueries: UserPreferencesService.instance
-            .getPreferredGenres()
-            .map(YoutubeService.queryForGenre)
-            .toList(),
-        personalizedQueries:
-            TasteProfileService.instance.personalizedQueries(max: 3),
-        attempt: attempt,
-      );
-      // Map each genre query back to its genre so marker genres
-      // (Coke Studio, Qawali...) only queue songs that actually
-      // belong to them, same rule as the feed sections.
+      // Same genre rule as every feed surface: selected genres only;
+      // universal = every genre in rotation. No personalized or
+      // fixed Bollywood/Pakistani fallback diluting the mix.
+      const eligibleGenres = [
+        'Bollywood', 'Punjabi', 'Coke Studio', 'Qawali', 'Sufi',
+        'Ghazal', 'Slow and Reverb', 'Lo-fi', 'Hollywood', 'Pop',
+        'Hip Hop', 'Rock', 'Indie', 'Acoustic', 'Folk', 'Classical',
+        'Jazz', 'EDM', 'R&B', 'Trap', 'Instrumental', 'Ambient',
+        'Devotional',
+      ];
       final preferredGenres =
           UserPreferencesService.instance.getPreferredGenres();
-      String? genreForQuery(String query) {
-        for (final g in preferredGenres) {
-          if (YoutubeService.queryForGenre(g) == query) return g;
-        }
-        return null;
-      }
+      final effectiveGenres = effectiveFeedGenres(
+        preferredGenres: preferredGenres,
+        eligibleGenres: eligibleGenres,
+      );
+      final genreByQuery = <String, String>{
+        for (var i = 0; i < effectiveGenres.length; i++)
+          genreQueryForRotation(effectiveGenres[i], attempt + i):
+              effectiveGenres[i],
+      };
+      final plan = buildAutoNextQueryPlan(
+        genreQueries: genreByQuery.keys.toList(),
+        attempt: attempt,
+        includeUniversalFallback: false,
+      );
+      String? genreForQuery(String query) => genreByQuery[query];
 
       var searches = 0;
       for (final query in plan) {

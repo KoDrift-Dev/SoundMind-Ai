@@ -373,6 +373,7 @@ List<String> buildAutoNextQueryPlan({
   List<String> genreQueries = const [],
   List<String> personalizedQueries = const [],
   int attempt = 0,
+  bool includeUniversalFallback = true,
 }) {
   final genres = genreQueries.where((q) => q.trim().isNotEmpty).toList();
   final rotated = genres.isEmpty
@@ -385,8 +386,10 @@ List<String> buildAutoNextQueryPlan({
   for (final q in [
     ...rotated,
     ...personalizedQueries,
-    'latest Bollywood Pakistani trending songs mix',
-    'trending Pakistani and Indian hit songs latest',
+    if (includeUniversalFallback) ...[
+      'latest Bollywood Pakistani trending songs mix',
+      'trending Pakistani and Indian hit songs latest',
+    ],
   ]) {
     final query = q.trim();
     if (query.isNotEmpty && !plan.contains(query)) plan.add(query);

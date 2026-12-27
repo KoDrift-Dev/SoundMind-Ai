@@ -29,6 +29,7 @@ import '../services/online_playback_helper.dart';
 import '../services/queue_mix.dart';
 import '../services/audio_player_service.dart';
 import '../services/taste_profile_service.dart';
+import '../services/feed_mix.dart';
 import '../utils/duration_formatter.dart';
 import '../widgets/online_section_error_widget.dart';
 import '../widgets/track_action_menu.dart';
@@ -366,202 +367,42 @@ class HomeScreen extends StatefulWidget {
     required this.onNavigateToSearch,
   });
 
-  /// Selects weighted feed genres based on onboarding preferences and recency-decayed history.
+  /// Genres for one feed load: ALL selected genres when <= window,
+  /// otherwise a rotating window of the selected/universal list.
+  /// (Kept as a small public helper for tests; the feed itself uses
+  /// feed_mix directly.)
   static Future<List<String>> selectFeedGenres({
     int weightedCount = 2,
     int discoveryCount = 1,
     SharedPreferences? sharedPrefs,
     math.Random? randomGenerator,
   }) async {
-    final eligibleGenres = kBrowseGenres
+    final eligible = kBrowseGenres
         .where((g) => g != 'All' && g != 'Trending')
         .toList();
-    if (eligibleGenres.isEmpty) {
-      return [];
-    }
-
-    try {
+    var preferred = UserPreferencesService.instance.getPreferredGenres();
+    if (preferred.isEmpty) {
       final prefs = sharedPrefs ?? await SharedPreferences.getInstance();
-
-      final Map<String, String> canonicalGenres = {
-        for (final g in eligibleGenres) g.toLowerCase().trim(): g,
-      };
-
-      // 1. Read preferred genres from onboarding / preferences
-      final Set<String> preferredGenres = {};
-      final servicePreferred = UserPreferencesService.instance.getPreferredGenres();
-      if (servicePreferred.isNotEmpty) {
-        preferredGenres.addAll(servicePreferred);
-      }
-      if (preferredGenres.isEmpty) {
-        final Object? rawPreferred = prefs.get('preferred_genres');
-        if (rawPreferred is List) {
-          preferredGenres.addAll(rawPreferred.map((e) => e.toString()));
-        } else if (rawPreferred is String && rawPreferred.trim().isNotEmpty) {
-          final trimmed = rawPreferred.trim();
-          if (trimmed.startsWith('[')) {
-            try {
-              final decoded = jsonDecode(trimmed);
-              if (decoded is List) {
-                preferredGenres.addAll(decoded.map((e) => e.toString()));
-              }
-            } catch (e) {
-              debugPrint('HomeScreen: Error decoding preferred_genres: $e');
-            }
-          } else {
-            preferredGenres.addAll(
-              trimmed
-                  .split(',')
-                  .map((e) => e.trim())
-                  .where((e) => e.isNotEmpty),
-            );
-          }
-        }
-      }
-
-      final Set<String> normalizedPreferred = {};
-      for (final p in preferredGenres) {
-        final canonical = canonicalGenres[p.toLowerCase().trim()];
-        if (canonical != null) {
-          normalizedPreferred.add(canonical);
-        }
-      }
-
-      // 2. Read online play history and compute recency-decayed scores
-      final Map<String, double> historyScores = {};
-      final rawHistory = prefs.getString('online_play_history');
-      if (rawHistory != null && rawHistory.isNotEmpty) {
+      final raw = prefs.get('preferred_genres');
+      if (raw is List) {
+        preferred = raw.map((e) => e.toString()).toList();
+      } else if (raw is String && raw.trim().startsWith('[')) {
         try {
-          final decoded = jsonDecode(rawHistory);
+          final decoded = jsonDecode(raw);
           if (decoded is List) {
-            final now = DateTime.now();
-            for (final entry in decoded) {
-              if (entry is Map) {
-                final genre = entry['genre'] as String?;
-                if (genre != null) {
-                  final canonical = canonicalGenres[genre.toLowerCase().trim()];
-                  if (canonical != null) {
-                    final tsStr = entry['timestamp'] as String?;
-                    double daysOld = 0.0;
-                    if (tsStr != null) {
-                      final ts = DateTime.tryParse(tsStr);
-                      if (ts != null) {
-                        final diffHours = now.difference(ts).inMinutes / (60.0 * 24.0);
-                        daysOld = diffHours > 0 ? diffHours : 0.0;
-                      }
-                    }
-                    final recencyFactor = 1.0 / (1.0 + daysOld * 0.1);
-                    historyScores[canonical] = (historyScores[canonical] ?? 0.0) + recencyFactor;
-                  }
-                }
-              }
-            }
+            preferred = decoded.map((e) => e.toString()).toList();
           }
-        } catch (e) {
-          debugPrint('HomeScreen: Error decoding online_play_history: $e');
-        }
+        } catch (_) {}
       }
-
-      // 3. Compute combined weights for all eligible genres.
-      // Base onboarding preferences receive a strong baseline weight of 3.0.
-      // History recency is capped at 1.5 so it nudges selection without dominating
-      // and drowning out the variety of preferred genres.
-      const double basePreferredWeight = 3.0;
-      const double maxHistoryBonus = 1.5;
-
-      final Map<String, double> weights = {};
-      for (final genre in eligibleGenres) {
-        double weight = 0.0;
-        if (normalizedPreferred.contains(genre)) {
-          weight += basePreferredWeight;
-        }
-        if (historyScores.containsKey(genre)) {
-          final rawScore = historyScores[genre]!;
-          final cappedScore = math.min(rawScore, maxHistoryBonus);
-          weight += cappedScore;
-        }
-        if (weight > 0) {
-          weights[genre] = weight;
-        }
-      }
-
-      // 4. Sample weighted genres using cumulative weights
-      final List<String> selectedGenres = [];
-      final random = randomGenerator ?? math.Random();
-
-      // If user has preferences or history, sample weighted genres
-      if (weights.isNotEmpty) {
-        final weightedCandidates = Map<String, double>.from(weights);
-        while (selectedGenres.length < weightedCount && weightedCandidates.isNotEmpty) {
-          final totalWeight = weightedCandidates.values.fold(0.0, (a, b) => a + b);
-          if (totalWeight <= 0) break;
-          final roll = random.nextDouble() * totalWeight;
-          double cumulative = 0.0;
-          String? chosen;
-          for (final entry in weightedCandidates.entries) {
-            cumulative += entry.value;
-            if (roll < cumulative) {
-              chosen = entry.key;
-              break;
-            }
-          }
-          chosen ??= weightedCandidates.keys.last;
-          selectedGenres.add(chosen);
-          weightedCandidates.remove(chosen);
-        }
-      }
-
-      // 5. Discovery only from desi-relevant genres (PK audience):
-      // random Jazz/Hollywood/Devotional mixes brought African and
-      // bhajan content the user never wants. Genres outside this set
-      // enter the feed only if the user selected/played them (weights).
-      const desiDiscovery = [
-        'Bollywood', 'Punjabi', 'Coke Studio', 'Pop', 'Qawali', 'Sufi',
-        'Ghazal', 'Slow and Reverb', 'Lo-fi', 'Indie', 'Folk', 'Acoustic',
-      ];
-      // Selected genres are the user's explicit choice: never dilute
-      // them with a random discovery genre (7 picks must rotate among
-      // themselves, not get an 8th unselected genre mixed in).
-      final remainingForDiscovery = normalizedPreferred.isNotEmpty
-          ? const <String>[]
-          : desiDiscovery
-              .where((g) =>
-                  eligibleGenres.contains(g) && !selectedGenres.contains(g))
-              .toList();
-      if (remainingForDiscovery.isNotEmpty) {
-        remainingForDiscovery.shuffle(random);
-        selectedGenres.addAll(remainingForDiscovery.take(discoveryCount));
-      }
-
-      // 6. Cold start (no genre selected, no history): latest
-      // Bollywood + Pakistani trending mix, rotating within desi set.
-      final targetTotal = normalizedPreferred.isNotEmpty
-          ? weightedCount
-          : weightedCount + discoveryCount;
-      if (selectedGenres.length < targetTotal) {
-        const coldStart = [
-          'Bollywood', 'Punjabi', 'Coke Studio', 'Pop', 'Slow and Reverb',
-          'Qawali', 'Sufi', 'Ghazal', 'Lo-fi', 'Indie',
-        ];
-        final pool = coldStart
-            .where((g) =>
-                eligibleGenres.contains(g) && !selectedGenres.contains(g))
-            .toList();
-        pool.shuffle(random);
-        int safetyLoop = 0;
-        while (selectedGenres.length < targetTotal && pool.isNotEmpty && safetyLoop < 100) {
-          safetyLoop++;
-          selectedGenres.add(pool.removeLast());
-        }
-      }
-
-      return selectedGenres;
-    } catch (e, st) {
-      debugPrint('HomeScreen: error in selectFeedGenres: $e\n$st');
-      // Fallback: Bollywood + Pakistani mix on any error
-      const fallback = ['Bollywood', 'Punjabi', 'Coke Studio', 'Pop'];
-      return fallback.take(weightedCount + discoveryCount).toList();
     }
+    final effective = effectiveFeedGenres(
+      preferredGenres: preferred,
+      eligibleGenres: eligible,
+    );
+    final maxGenres = weightedCount + discoveryCount;
+    final rotation = randomGenerator?.nextInt(100000) ?? 0;
+    return genreWindow(effective,
+        rotation: rotation, maxGenres: maxGenres < 1 ? 1 : maxGenres);
   }
 
   static List<OnlineSearchResult> get defaultSeedOnlineTracks => _HomeScreenState._defaultSeedOnlineTracks;
@@ -740,10 +581,10 @@ class _HomeScreenState extends State<HomeScreen>
     ),
   ];
 
-  List<OnlineSearchResult> _onlineFeedPool = List.from(_defaultSeedOnlineTracks);
+  List<OnlineSearchResult> _onlineFeedPool = [];
   List<OnlineSearchResult> _featuredOnlinePool = [];
   List<OnlineSearchResult> _popularOnlinePool = [];
-  String _trendingLabel = 'Trending in Pakistan & Bollywood';
+  String _trendingLabel = 'Trending';
   List<OnlineSearchResult> _yourMusicOnlinePool = [];
   List<OnlineSearchResult> _newReleasesPool = [];
   List<OnlineSearchResult> _becausePool = [];
@@ -792,22 +633,6 @@ class _HomeScreenState extends State<HomeScreen>
   Set<String> _lastFeedOnlineIds = {};
   Set<String> _lastSinglesIds = {};
 
-  /// Removes videos shown by the previous refresh from [pool], keeping at
-  /// least [minKeep] items (topped up with repeats if too few new ones).
-  /// YouTube re-ranks results between searches, so a few videos repeat
-  /// across pages — this is what makes every refresh visibly new.
-  List<OnlineSearchResult> _dropPreviouslyShown(
-    List<OnlineSearchResult> pool,
-    int minKeep,
-    Set<String> previousIds,
-  ) {
-    if (previousIds.isEmpty) return pool;
-    final unseen = pool.where((t) => !previousIds.contains(t.id)).toList();
-    if (unseen.length >= minKeep) return unseen;
-    final seen = pool.where((t) => previousIds.contains(t.id)).toList();
-    return [...unseen, ...seen.take(minKeep - unseen.length)];
-  }
-
   /// Drops same-song variants (every other creator/singer/language
   /// version) of recently played songs from an auto-generated pool.
   /// Not a permanent block: only the recent-play window is
@@ -822,17 +647,6 @@ class _HomeScreenState extends State<HomeScreen>
       recentPlayed: AudioPlayerService.instance.recentPlayedSongs,
     );
   }
-
-  /// Trending query variants for the Popular pool — a different pair is
-  /// picked on every refresh so the trending section varies even on page 1.
-  static const List<String> _trendingQueryVariants = [
-    'trending Pakistani and Indian hit songs latest',
-    'latest Bollywood Pakistani viral hit songs',
-    'new Pakistani songs 2026',
-    'viral desi songs this week',
-    'Punjabi new songs 2026 hits',
-    'Bollywood new songs 2026',
-  ];
 
   // ignore: unused_field
   final CollectionSort _collectionSort = CollectionSort.alphabetical;
@@ -982,15 +796,6 @@ class _HomeScreenState extends State<HomeScreen>
     super.dispose();
   }
 
-  Future<List<String>> _selectFeedGenres({
-    int weightedCount = 2,
-    int discoveryCount = 1,
-  }) =>
-      HomeScreen.selectFeedGenres(
-        weightedCount: weightedCount,
-        discoveryCount: discoveryCount,
-      );
-
   /// Runs a feed search with timeout + error handling so one failed query
   /// never breaks the whole feed refresh.
   Future<List<OnlineSearchResult>> _safeFeedSearch(
@@ -1010,8 +815,7 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Future<void> _loadOnlineFeedPool({bool fastRefresh = false}) async {
-    // One feed load at a time; a pull-to-refresh supersedes an in-flight
-    // load instead of queueing another full set of searches behind it.
+    // One feed load at a time; pull-to-refresh supersedes in-flight.
     if (_isLoadingFeed && !fastRefresh) return;
     final generation = ++_feedGeneration;
     _isLoadingFeed = true;
@@ -1020,249 +824,116 @@ class _HomeScreenState extends State<HomeScreen>
       final taste = TasteProfileService.instance;
       await taste.ensureLoaded();
       await AudioPlayerService.instance.ensurePlayedHistoryLoaded();
-      final personalized = taste.personalizedQueries();
-      final rotation = _feedQueryRotation++;
+      final prefs = await SharedPreferences.getInstance();
+      // Persist rotation + seen history: an app restart must not reset
+      // to the same query variant and same top songs for everyone.
+      final rotation =
+          (prefs.getInt('feed_mix_rotation_v1') ?? -1) + 1;
+      _feedQueryRotation = rotation;
+      await prefs.setInt('feed_mix_rotation_v1', rotation);
+      final seenHistory =
+          prefs.getStringList('feed_seen_online_ids_v1') ?? const <String>[];
+      final seenIds = seenHistory.toSet();
 
-      // TOP SECTIONS FIRST — exactly 2 searches, page 1, priority slot,
-      // cache bypassed. Previously this fired 3 top + ~5 secondary
-      // searches at rotated pages 2-3; every search queues in ONE slot
-      // and a page-3 search walks 3 requests, so home took ages and
-      // refresh (page 1, same queries) hit the 45-min cache and showed
-      // the same songs. Variety now comes from rotating the QUERY each
-      // load + dropping previously shown songs, not deep pages.
-      // Genre rules (26 Dec): selected genre leads the feed; learned
-      // taste only when nothing selected; neither = generic universal
-      // feed (latest Bollywood + Pakistani trending mix), never a
-      // random discovery genre.
-      // Trending label + songs are ONE genre, rotating through every
-      // selected genre load by load (7 picks all get their turn).
-      // Featured takes the NEXT selected genre so the two top
-      // sections differ. Before, the label stayed on the first pick
-      // (Coke Studio) while Popular rotated general/other-genre
-      // queries — "Trending in Coke Studio" with zero Coke Studio
-      // songs (27 Dec screenshot).
-      final trending = taste.trendingSection(preferred, rotation: rotation);
-      _trendingLabel = trending.label;
-      final trendingGenre = trending.genre;
-      final featuredGenre = preferred.length > 1
-          ? preferred[(rotation + 1) % preferred.length]
-          : preferred.isNotEmpty
-              ? preferred.first
-              : null;
-      final featuredQuery = featuredGenre != null
-          ? YoutubeService.queryForGenre(featuredGenre)
-          : personalized.isNotEmpty
-              ? personalized[rotation % personalized.length]
-              : _trendingQueryVariants[
-                  rotation % _trendingQueryVariants.length];
-      // Popular = the Trending section: ONLY the labelled genre's
-      // queries (universal variants only on cold start, where the
-      // label itself is the universal mix).
-      final popularQuery = trendingGenre != null
-          ? trending.queries[rotation % trending.queries.length]
-          : _trendingQueryVariants[
-              rotation % _trendingQueryVariants.length];
-
-      final featuredRaw = await _safeFeedSearch(
-        _youtubeService.searchVideosPage(featuredQuery,
-            page: 1,
-            targetGenre: featuredGenre ?? 'Trending',
-            priority: true,
-            forceRefresh: true),
-        'Featured "$featuredQuery"',
+      // THE feed rule (27 Dec, plain): selected genres = the whole
+      // feed is a mix of exactly those genres; no selection =
+      // universal mix across all genres in rotating windows. No
+      // section is one genre, no unselected genre dilutes the mix,
+      // and Online's heading is just "Trending".
+      final eligible = kBrowseGenres
+          .where((g) => g != 'All' && g != 'Trending')
+          .toList();
+      final effective = effectiveFeedGenres(
+        preferredGenres: preferred,
+        eligibleGenres: eligible,
       );
-      if (!mounted || generation != _feedGeneration) return;
-      final popularRaw = await _safeFeedSearch(
-        _youtubeService.searchVideosPage(popularQuery,
-            page: 1,
-            targetGenre: trendingGenre ?? 'Trending',
-            priority: true,
-            forceRefresh: true),
-        'Popular "$popularQuery"',
-      );
-      if (!mounted || generation != _feedGeneration) return;
+      final window = genreWindow(effective, rotation: rotation);
+      _trendingLabel = 'Trending';
 
-      final featuredCombined = dedupeSameSongs(
-        _suppressRecentVariants(_dropPreviouslyShown(
-            taste.rankOnline(TasteProfileService.filterForGenre(
-                featuredRaw, featuredGenre)),
-            8,
-            _lastFeedOnlineIds)),
-        titleOf: (t) => t.title, artistOf: (t) => t.artist,
-      );
-      final popularCombined = dedupeSameSongs(
-        _suppressRecentVariants(_dropPreviouslyShown(
-            taste.rankOnline(
-                TasteProfileService.filterForGenre(popularRaw, trendingGenre),
-                sourceBoost: 6),
-            8,
-            _lastFeedOnlineIds)),
-        titleOf: (t) => t.title,
-        artistOf: (t) => t.artist,
-        avoidTitles: featuredCombined.map((t) => t.title).toList(),
-      );
-
-      if (featuredCombined.isNotEmpty || popularCombined.isNotEmpty) {
-        setState(() {
-          if (featuredCombined.isNotEmpty) {
-            _featuredOnlinePool = featuredCombined.take(40).toList();
-          }
-          if (popularCombined.isNotEmpty) {
-            _popularOnlinePool = popularCombined.take(40).toList();
-          }
-          _onlineFeedPool = dedupeSameSongs(
-            taste.rankOnline([...featuredCombined, ...popularCombined]),
-            titleOf: (t) => t.title, artistOf: (t) => t.artist,
-          ).take(80).toList();
-          _moreForYouPool = [];
-          _moreForYouPage = 1;
-          _moreForYouQueryIndex = 0;
-        });
-        _lastFeedOnlineIds = _onlineFeedPool.map((t) => t.id).toSet();
-        // Keep the home-screen widget's online suggestions fresh.
-        unawaited(AudioPlayerService.instance
-            .publishWidgetOnlineSuggestions(_onlineFeedPool));
-      }
-
-      // SECONDARY sections: one extra genre search (rotating genre,
-      // cache allowed) + conditional because/top-genre. New Releases
-      // reuses the popular pool re-ranked instead of another search.
-      Future<void> loadSecondaryPools() async {
-        final topGenres = <String>{
-          ...preferred,
-          if (preferred.isEmpty) ...taste.topGenres.take(3).map((e) => e.key),
-          // Generic mix only when no genre selected and no taste yet.
-          if (preferred.isEmpty && taste.topGenres.isEmpty) ...[
-            'Bollywood',
-            'Punjabi',
-            'Coke Studio',
-          ],
-        }.toList();
-        final genre = topGenres[rotation % topGenres.length];
-        final yourMusicRaw = await _safeFeedSearch(
-          _youtubeService.searchVideosPage(
-              YoutubeService.queryForGenre(genre),
-              page: 1,
-              targetGenre: genre),
-          'Your Music "$genre"',
+      final pools = <String, List<OnlineSearchResult>>{};
+      Future<void> fetchGenre(String genre, int variantRotation,
+          {int page = 1}) async {
+        final query = genreQueryForRotation(genre, variantRotation);
+        final raw = await _safeFeedSearch(
+          _youtubeService.searchVideosPage(query,
+              page: page,
+              targetGenre: genre,
+              priority: true,
+              forceRefresh: fastRefresh),
+          'Feed "$genre" "$query"',
         );
         if (!mounted || generation != _feedGeneration) return;
-        final yourMusicCombined = dedupeSameSongs(
-          _suppressRecentVariants(_dropPreviouslyShown(
-              taste.rankOnline(
-                  TasteProfileService.filterForGenre(yourMusicRaw, genre)),
-              10,
-              _lastFeedOnlineIds)),
-          titleOf: (t) => t.title, artistOf: (t) => t.artist,
-        );
-
-        // New Releases gets its OWN search: reusing popularRaw starved
-        // the section to 1 track, because Featured/Popular/Your Music
-        // alreadyShown-deduped the same pool first.
-        const newReleaseQueries = [
-          'new songs 2026 Bollywood Punjabi latest releases',
-          'latest new Pakistani songs 2026 releases',
-          'new Punjabi songs 2026 latest',
-          'Bollywood new songs 2026 latest releases',
+        final cleaned = _suppressRecentVariants(
+            TasteProfileService.filterForGenre(raw, genre));
+        final ranked = taste.rankOnline(cleaned, genre: genre);
+        final existing = pools[genre] ?? const <OnlineSearchResult>[];
+        final ids = existing.map((t) => t.id).toSet();
+        pools[genre] = [
+          ...existing,
+          ...ranked.where((t) => ids.add(t.id)),
         ];
-        final newReleasesRaw = await _safeFeedSearch(
-          _youtubeService.searchVideosPage(
-              preferred.isNotEmpty
-                  ? '${preferred[rotation % preferred.length]} new songs 2026 latest releases'
-                  : newReleaseQueries[rotation % newReleaseQueries.length],
-              page: 1,
-              targetGenre: preferred.isNotEmpty
-                  ? preferred[rotation % preferred.length]
-                  : 'Trending'),
-          'New Releases',
-        );
-        if (!mounted || generation != _feedGeneration) return;
-        final becauseArtist = taste.becauseArtist;
-        final becauseResults = becauseArtist == null
-            ? <OnlineSearchResult>[]
-            : await _safeFeedSearch(
-                _youtubeService.searchVideosPage(
-                    '$becauseArtist songs similar artists',
-                    page: 1,
-                    targetGenre: 'Trending'),
-                'Because "$becauseArtist"',
-              );
-        final topGenre = taste.topGenreLabel;
-        final topGenreResults = topGenre == null
-            ? <OnlineSearchResult>[]
-            : await _safeFeedSearch(
-                _youtubeService.searchVideosPage(
-                    YoutubeService.queryForGenre(topGenre),
-                    page: 1,
-                    targetGenre: topGenre),
-                'Top Genre "$topGenre"',
-              );
-        if (!mounted || generation != _feedGeneration) return;
-
-        setState(() {
-          if (yourMusicCombined.isNotEmpty) {
-            _yourMusicOnlinePool = yourMusicCombined.take(60).toList();
-            _onlineFeedPool = dedupeSameSongs(
-              taste.rankOnline(
-                  [..._featuredOnlinePool, ..._popularOnlinePool, ...yourMusicCombined]),
-              titleOf: (t) => t.title, artistOf: (t) => t.artist,
-            ).take(80).toList();
-          }
-          var newReleases = dedupeSameSongs(
-            _suppressRecentVariants(_dropPreviouslyShown(
-                taste.rankOnline(newReleasesRaw, sourceBoost: 8),
-                12,
-                _lastFeedOnlineIds)),
-            titleOf: (t) => t.title, artistOf: (t) => t.artist,
-          );
-          if (newReleases.length < 12) {
-            // Top up from this round's other pools so the strip is
-            // never a single lonely card.
-            newReleases = dedupeSameSongs(
-              _suppressRecentVariants([
-                ...newReleases,
-                ...taste.rankOnline([...yourMusicRaw, ...popularRaw]),
-              ]),
-              titleOf: (t) => t.title, artistOf: (t) => t.artist,
-            );
-          }
-          _newReleasesPool = newReleases.take(30).toList();
-          // Similar artists, not the same singer's catalogue: cap
-          // the seed artist at 3 in the Because pool.
-          final becauseRanked = dedupeSameSongs(
-            _suppressRecentVariants(taste.rankOnline(becauseResults)),
-            titleOf: (t) => t.title, artistOf: (t) => t.artist,
-          );
-          var seedArtistCount = 0;
-          _becausePool = becauseRanked.where((t) {
-            if (t.artist.toLowerCase().contains(
-                (becauseArtist ?? '').toLowerCase())) {
-              return ++seedArtistCount <= 3;
-            }
-            return true;
-          }).take(24).toList();
-          _becauseArtist = becauseArtist;
-          _topGenrePool = dedupeSameSongs(
-            _suppressRecentVariants(taste.rankOnline(
-                TasteProfileService.filterForGenre(topGenreResults, topGenre))),
-            titleOf: (t) => t.title, artistOf: (t) => t.artist,
-          ).take(24).toList();
-          _topGenreLabel = topGenre;
-        });
-        _lastFeedOnlineIds = _onlineFeedPool.map((t) => t.id).toSet();
-        try {
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setInt(_prefKeyLastOnlineFeedRefresh,
-              DateTime.now().millisecondsSinceEpoch);
-        } catch (_) {}
       }
 
-      if (fastRefresh) {
-        // Pull-to-refresh completes as soon as the top sections land.
-        unawaited(loadSecondaryPools());
-      } else {
-        await loadSecondaryPools();
+      // Candidate generation: one pool per genre in the window.
+      // Searches stay serial through the existing search slot —
+      // playback pacing/cooldown untouched.
+      for (var i = 0; i < window.length; i++) {
+        await fetchGenre(window[i], rotation + i);
+        if (!mounted || generation != _feedGeneration) return;
       }
+
+      List<OnlineSearchResult> buildMaster() => interleaveGenrePools(
+            poolsByGenre: pools,
+            genreOrder: window,
+            idOf: (t) => t.id,
+            titleOf: (t) => t.title,
+            artistOf: (t) => t.artist,
+            seenIds: seenIds,
+            limit: 120,
+            minKeep: 36,
+          );
+
+      var master = buildMaster();
+      // Refresh must bring new songs: if seen-history exclusion left
+      // the master thin, fetch the NEXT query variant for the window
+      // genres before allowing repeats back in.
+      if (master.where((t) => !seenIds.contains(t.id)).length < 36) {
+        for (var i = 0; i < window.length; i++) {
+          await fetchGenre(window[i], rotation + i + 1);
+          if (!mounted || generation != _feedGeneration) return;
+        }
+        master = buildMaster();
+      }
+      if (master.isEmpty) return;
+
+      // Disjoint slices of the interleaved master: every section is
+      // the same genre mix, and no song repeats across sections.
+      final sections = allocateSections(master, const [18, 24, 18, 36]);
+      final updatedSeen = mergeSeenHistory(
+          seenHistory, master.map((t) => t.id));
+      await prefs.setStringList('feed_seen_online_ids_v1', updatedSeen);
+      await prefs.setInt(_prefKeyLastOnlineFeedRefresh,
+          DateTime.now().millisecondsSinceEpoch);
+      if (!mounted || generation != _feedGeneration) return;
+      setState(() {
+        _featuredOnlinePool = sections[0];
+        _popularOnlinePool = sections[1];
+        _newReleasesPool = sections[2];
+        _yourMusicOnlinePool = sections[3];
+        _onlineFeedPool = master.take(80).toList();
+        // Artist/top-genre shelves could pull unselected genres into
+        // the feed; the genre mix above is the whole feed now.
+        _becausePool = [];
+        _becauseArtist = null;
+        _topGenrePool = [];
+        _topGenreLabel = null;
+        _moreForYouPool = [];
+        _moreForYouPage = 1;
+        _moreForYouQueryIndex = 0;
+      });
+      _lastFeedOnlineIds = updatedSeen.toSet();
+      unawaited(AudioPlayerService.instance
+          .publishWidgetOnlineSuggestions(_onlineFeedPool));
     } catch (e, st) {
       debugPrint('HomeScreen: _loadOnlineFeedPool error: $e\n$st');
     } finally {
@@ -1289,34 +960,34 @@ class _HomeScreenState extends State<HomeScreen>
       final taste = TasteProfileService.instance;
       await taste.ensureLoaded();
       final preferred = UserPreferencesService.instance.getPreferredGenres();
-      final queries = preferred.isNotEmpty
-          ? preferred.map(YoutubeService.queryForGenre).toList()
-          : taste.personalizedQueries();
-      final effective = queries.isNotEmpty
-          ? queries
-          : const [
-              'trending Pakistani and Indian hit songs latest',
-              'new songs 2026 Bollywood Punjabi hits',
-              'Coke Studio Pakistan hit songs',
-              'latest Punjabi hit songs',
-              'Bollywood romantic hit songs',
-              'Punjabi new songs 2026 hits',
-              'Coke Studio new season songs',
-            ];
+      // Same rule as the top feed: selected genres only, universal =
+      // every genre in rotation. One genre per scroll page, cycling
+      // through the whole effective list so the tail stays a mix.
+      final effectiveGenres = effectiveFeedGenres(
+        preferredGenres: preferred,
+        eligibleGenres: kBrowseGenres
+            .where((g) => g != 'All' && g != 'Trending')
+            .toList(),
+      );
       // A page of pure duplicates used to end the tail silently: no new
       // content = no more scroll events = feed stuck (Search kept going
       // because it retries). Walk up to 3 query/page combos, paced.
       for (var attempt = 0; attempt < 3; attempt++) {
         _moreForYouPage++;
-        final query = effective[_moreForYouQueryIndex % effective.length];
+        final genre =
+            effectiveGenres[_moreForYouQueryIndex % effectiveGenres.length];
+        final query = genreQueryForRotation(
+            genre, _feedQueryRotation + _moreForYouQueryIndex);
         _moreForYouQueryIndex++;
-        final results = await _safeFeedSearch(
+        final rawResults = await _safeFeedSearch(
           _youtubeService.searchVideosPage(query,
               page: _moreForYouPage,
-              targetGenre: 'Trending',
+              targetGenre: genre,
               priority: true),
-          'MoreForYou "$query"',
+          'MoreForYou "$genre" "$query"',
         );
+        final results =
+            TasteProfileService.filterForGenre(rawResults, genre);
         if (!mounted) return;
         final existing = {
           ..._moreForYouPool.map((t) => t.id),
@@ -1509,7 +1180,19 @@ class _HomeScreenState extends State<HomeScreen>
         seeds.add((track: t, label: category));
       }
 
-      // 1) Recently played (their categories drive the mixes).
+      // 1) Recently played — only inside the user's genres when
+      // genres are selected, so mixes cannot drift outside the mix.
+      final preferredForMixes =
+          UserPreferencesService.instance.getPreferredGenres();
+      bool seedGenreAllowed(String title, String artist, String label) {
+        if (preferredForMixes.isEmpty) return true;
+        final cats = TasteProfileService.classifyCategories(title, artist)
+            .map((c) => c.toLowerCase())
+            .toSet();
+        return preferredForMixes.any((g) =>
+            g.toLowerCase() == label.toLowerCase() ||
+            cats.contains(g.toLowerCase()));
+      }
       try {
         final prefs = await SharedPreferences.getInstance();
         final raw = prefs.getString('online_play_history');
@@ -1517,7 +1200,10 @@ class _HomeScreenState extends State<HomeScreen>
           final decoded = jsonDecode(raw);
           if (decoded is List) {
             for (final e in decoded.take(30)) {
-              if (e is Map && seeds.length < 2) {
+              if (e is Map &&
+                  seeds.length < 2 &&
+                  seedGenreAllowed('${e['title'] ?? ''}',
+                      '${e['artist'] ?? ''}', '${e['genre'] ?? ''}')) {
                 addSeed(
                   OnlineSearchResult(
                     id: '${e['id'] ?? ''}',
@@ -1543,15 +1229,13 @@ class _HomeScreenState extends State<HomeScreen>
       // 3) First-time / thin feed: genre search seeds (selected
       // genres, else universal desi mix) — radio expands each.
       if (seeds.length < 4) {
-        final genres = await _selectFeedGenres(
-          weightedCount: 3,
-          discoveryCount: 1,
-        );
+        final genres = genreWindow(_effectiveGenres(),
+            rotation: _feedQueryRotation);
         for (final genre in genres) {
           if (seeds.length >= 4) break;
           final results = await _safeFeedSearch(
             _youtubeService.searchVideosPage(
-                YoutubeService.queryForGenre(genre),
+                genreQueryForRotation(genre, _feedQueryRotation),
                 page: 1,
                 targetGenre: genre),
             'Mix seed "$genre"',
@@ -1616,33 +1300,34 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
-  /// The base query for the Singles list (Online tab). Shared by
-  /// [_loadSingles] and [_loadMoreSingles] so "load more" continues the
-  /// same search instead of a different one.
   int _singlesRotation = 0;
+  int _singlesGenreCursor = 0;
 
-  /// Genre the current Singles list must match (strict-marker
-  /// filtering): the tapped pill, or for 'All' the rotating selected
-  /// genre behind the query. Null = universal mix, no filtering.
-  String? _singlesGenre() {
-    if (_selectedSinglesGenre != 'All') return _selectedSinglesGenre;
-    final preferred = UserPreferencesService.instance.getPreferredGenres();
-    return TasteProfileService.instance
-        .trendingSection(preferred, rotation: _singlesRotation)
-        .genre;
-  }
+  List<String> _effectiveGenres() => effectiveFeedGenres(
+        preferredGenres:
+            UserPreferencesService.instance.getPreferredGenres(),
+        eligibleGenres: kBrowseGenres
+            .where((g) => g != 'All' && g != 'Trending')
+            .toList(),
+      );
 
-  String _singlesQuery() {
-    final preferred = UserPreferencesService.instance.getPreferredGenres();
-    if (_selectedSinglesGenre == 'All') {
-      // Same taste rules as Trending, rotating through every selected
-      // genre on each refresh; general mix only on cold start.
-      return TasteProfileService.instance
-          .trendingSection(preferred, rotation: _singlesRotation)
-          .queries
-          .first;
-    }
-    return YoutubeService.queryForGenre(_selectedSinglesGenre);
+  Future<List<OnlineSearchResult>> _fetchGenrePool(
+    String genre, {
+    required int rotation,
+    int page = 1,
+    bool forceRefresh = false,
+  }) async {
+    final query = genreQueryForRotation(genre, rotation);
+    final raw = await _safeFeedSearch(
+      _youtubeService.searchVideosPage(query,
+          page: page,
+          targetGenre: genre,
+          priority: true,
+          forceRefresh: forceRefresh),
+      'Singles "$genre" "$query" p$page',
+    );
+    return _suppressRecentVariants(
+        TasteProfileService.filterForGenre(raw, genre));
   }
 
   Future<void> _loadSingles({bool refresh = false}) async {
@@ -1650,72 +1335,79 @@ class _HomeScreenState extends State<HomeScreen>
     await AudioPlayerService.instance.ensurePlayedHistoryLoaded();
     final genreAtStart = _selectedSinglesGenre;
     if (refresh) _singlesRotation++;
-    if (refresh) {
-      setState(() {
-        _singlesPage = 0;
-        _singles.clear();
-        _singlesError = null;
-        _isSinglesLoading = true;
-      });
-    } else {
-      setState(() {
-        _isSinglesLoading = true;
-        _singlesError = null;
-      });
-    }
+    setState(() {
+      _singlesPage = 0;
+      if (refresh) _singles.clear();
+      _singlesError = null;
+      _isSinglesLoading = true;
+    });
 
     try {
-      // Page 1, priority slot: rotated deep pages queued behind the
-      // home feed and timed out, leaving Singles blank. Freshness on
-      // refresh = cache bypass + previously-shown songs dropped below;
-      // scroll pagination continues from page 2.
-      const page = 1;
-      var results = await _safeFeedSearch(
-        _youtubeService.searchVideosPage(_singlesQuery(),
-            page: page,
-            targetGenre: _singlesGenre() ?? _selectedSinglesGenre,
-            priority: true,
-            forceRefresh: refresh),
-        'Singles',
-      );
-      // Genre changed while loading: this response is for the old
-      // genre, drop it instead of showing wrong-genre songs.
-      if (!mounted || genreAtStart != _selectedSinglesGenre) return;
-      var effectivePage = page;
-      if (results.isEmpty && genreAtStart == 'All' && _singlesGenre() == null) {
-        // Still nothing from search: seed from the feed pools the
-        // user can already see, instead of "No singles available"
-        // while Trending above is full of songs.
-        final seen = <String>{};
-        results = [
-          ..._popularOnlinePool,
-          ..._featuredOnlinePool,
-          ..._onlineFeedPool,
-        ].where((t) => seen.add(t.id)).take(20).toList();
-        effectivePage = 1;
-      }
-
-      if (mounted) {
-        final fresh = dedupeSameSongs(
-          _suppressRecentVariants(_dropPreviouslyShown(
-              TasteProfileService.filterForGenre(results, _singlesGenre()),
-              8,
-              _lastSinglesIds)),
+      final seen = {..._lastSinglesIds, ..._lastFeedOnlineIds};
+      List<OnlineSearchResult> fresh;
+      if (genreAtStart == 'All') {
+        // "All" = mix of the user's genres (selected, or universal
+        // all-genre window) — never one rotating genre behind an
+        // "All" pill.
+        final window =
+            genreWindow(_effectiveGenres(), rotation: _singlesRotation);
+        final pools = <String, List<OnlineSearchResult>>{};
+        for (var i = 0; i < window.length; i++) {
+          pools[window[i]] = await _fetchGenrePool(window[i],
+              rotation: _singlesRotation + i, forceRefresh: refresh);
+          if (!mounted || genreAtStart != _selectedSinglesGenre) return;
+        }
+        fresh = interleaveGenrePools(
+          poolsByGenre: pools,
+          genreOrder: window,
+          idOf: (t) => t.id,
           titleOf: (t) => t.title,
           artistOf: (t) => t.artist,
-          avoidTitles: [
-            ..._popularOnlinePool.take(20).map((t) => t.title),
-            ..._featuredOnlinePool.take(20).map((t) => t.title),
-            ..._yourMusicOnlinePool.take(20).map((t) => t.title),
-          ],
+          seenIds: seen,
+          limit: 60,
+          minKeep: 12,
         );
-        setState(() {
-          _singles = fresh;
-          _isSinglesLoading = false;
-          _singlesPage = effectivePage;
-        });
-        _lastSinglesIds = fresh.map((t) => t.id).toSet();
+        _singlesGenreCursor = window.length;
+      } else {
+        // Specific genre pill: keep trying query variants/pages
+        // until the list is actually filled. Coke Studio search on
+        // YouTube has hundreds of songs — an empty list here is our
+        // filtering/query bug, never "no singles available".
+        final collected = <OnlineSearchResult>[];
+        final ids = <String>{};
+        for (var attempt = 0; attempt < 4 && collected.length < 12; attempt++) {
+          final page = attempt < 3 ? 1 : 2;
+          final results = await _fetchGenrePool(genreAtStart,
+              rotation: _singlesRotation + attempt,
+              page: page,
+              forceRefresh: refresh && attempt == 0);
+          if (!mounted || genreAtStart != _selectedSinglesGenre) return;
+          for (final t in results) {
+            if (ids.add(t.id)) collected.add(t);
+          }
+        }
+        fresh = interleaveGenrePools(
+          poolsByGenre: {genreAtStart: collected},
+          genreOrder: [genreAtStart],
+          idOf: (t) => t.id,
+          titleOf: (t) => t.title,
+          artistOf: (t) => t.artist,
+          seenIds: seen,
+          limit: 60,
+          minKeep: 12,
+        );
       }
+
+      if (!mounted || genreAtStart != _selectedSinglesGenre) return;
+      setState(() {
+        _singles = fresh;
+        _isSinglesLoading = false;
+        _singlesPage = 1;
+      });
+      _lastSinglesIds = mergeSeenHistory(
+              _lastSinglesIds.toList(), fresh.map((t) => t.id),
+              cap: 200)
+          .toSet();
     } catch (e) {
       debugPrint('HomeScreen: Error loading singles: $e');
       if (mounted) {
@@ -1747,25 +1439,29 @@ class _HomeScreenState extends State<HomeScreen>
     final genreAtStart = _selectedSinglesGenre;
     setState(() => _isSinglesLoadingMore = true);
     try {
-      // Real pagination of the same query, one page at a time. If a
-      // page returns only duplicates, walk one more page (paced)
-      // instead of stopping the feed.
-      for (var attempt = 0; attempt < 2; attempt++) {
-        final page = _singlesPage + 1;
-        final more = await _safeFeedSearch(
-          _youtubeService.searchVideosPage(_singlesQuery(),
-              page: page,
-              targetGenre: _singlesGenre() ?? _selectedSinglesGenre,
-              priority: true),
-          'Singles more',
-        );
+      // Continue the same mix: All walks the effective genre list,
+      // a specific pill walks its own query variants/pages.
+      for (var attempt = 0; attempt < 3; attempt++) {
+        final String genre;
+        final int page;
+        if (genreAtStart == 'All') {
+          final effective = _effectiveGenres();
+          genre = effective[_singlesGenreCursor % effective.length];
+          _singlesGenreCursor++;
+          page = 1 + (_singlesGenreCursor ~/ effective.length);
+        } else {
+          genre = genreAtStart;
+          page = _singlesPage + 1;
+        }
+        final more = await _fetchGenrePool(genre,
+            rotation: _singlesRotation + _singlesGenreCursor + attempt,
+            page: page);
         if (!mounted || genreAtStart != _selectedSinglesGenre) return;
         final existingIds = _singles.map((s) => s.id).toSet();
         final filtered = dedupeSameSongs(
-          _suppressRecentVariants(TasteProfileService.filterForGenre(
-              more.where((s) => !existingIds.contains(s.id)).toList(),
-              _singlesGenre())),
-          titleOf: (t) => t.title, artistOf: (t) => t.artist,
+          more.where((s) => !existingIds.contains(s.id)).toList(),
+          titleOf: (t) => t.title,
+          artistOf: (t) => t.artist,
           avoidTitles: _singles.reversed.take(60).map((t) => t.title).toList(),
         );
         setState(() {
@@ -1799,15 +1495,14 @@ class _HomeScreenState extends State<HomeScreen>
 
       if (candidates.length < 15) {
         try {
-          final genres = await _selectFeedGenres();
-          final g = genres.isNotEmpty ? genres.first : 'trending';
-          final extra = await _safeFeedSearch(
-            _youtubeService.searchVideosPage(YoutubeService.queryForGenre(g),
-                page: 1, targetGenre: g, priority: true),
-            'Shuffle "$g"',
-          );
-          for (final t in extra) {
-            if (t.id.isNotEmpty) uniqueMap[t.id] = t;
+          final window = genreWindow(_effectiveGenres(),
+              rotation: _feedQueryRotation);
+          for (final g in window) {
+            final extra = await _fetchGenrePool(g,
+                rotation: _feedQueryRotation);
+            for (final t in extra) {
+              if (t.id.isNotEmpty) uniqueMap[t.id] = t;
+            }
           }
           candidates = uniqueMap.values.toList();
         } catch (_) {}
@@ -3369,9 +3064,9 @@ class _HomeBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    final effectivePool = onlineFeedPool.isNotEmpty
-        ? onlineFeedPool
-        : _HomeScreenState._defaultSeedOnlineTracks;
+    // No hardcoded seed songs: they showed the same tracks to every
+    // user before/without a real genre-mix load.
+    final effectivePool = onlineFeedPool;
 
     final effectiveFeaturedPool = featuredOnlinePool.isNotEmpty
         ? featuredOnlinePool
@@ -3391,7 +3086,7 @@ class _HomeBody extends StatelessWidget {
 
     // ── Priority 1: Featured (Personalized to user's selected genres) ──
     final featuredItems = _buildDeduplicatedSection(
-      localPool: displayRail.isNotEmpty ? displayRail : activeTracks,
+      localPool: const [],
       onlinePool: effectiveFeaturedPool,
       alreadyShown: alreadyShown,
       targetCount: 6,
@@ -3404,7 +3099,7 @@ class _HomeBody extends StatelessWidget {
 
     // ── Priority 2: Popular Songs (Trending & Latest Pakistani and Indian hits) ──
     final popularItems = _buildDeduplicatedSection(
-      localPool: displayRail.isNotEmpty ? displayRail : activeTracks,
+      localPool: const [],
       onlinePool: effectivePopularPool,
       alreadyShown: alreadyShown,
       targetCount: 15,

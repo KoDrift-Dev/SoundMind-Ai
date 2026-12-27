@@ -33,15 +33,15 @@ void main() {
       );
       expect(
         YoutubeService.queryForGenre('Slow and Reverb'),
-        equals('slowed and reverb Bollywood Pakistani songs'),
+        equals('slowed reverb Bollywood Pakistani songs latest'),
       );
       expect(
         YoutubeService.queryForGenre('Bollywood'),
-        equals('Bollywood songs playlist latest hits'),
+        equals('latest Bollywood hit songs new'),
       );
       expect(
         YoutubeService.queryForGenre('Lo-fi'),
-        equals('desi lofi Pakistani Indian chill songs'),
+        equals('desi lofi Bollywood Pakistani chill songs slowed'),
       );
     });
 
@@ -165,7 +165,7 @@ void main() {
       expect(result.toSet().length, equals(result.length));
     });
 
-    test('10-call diversity test: does NOT converge on one genre (no genre selected >=8/10)', () async {
+    test('10-call window test: only selected genres, all picks covered', () async {
       final prefs = await SharedPreferences.getInstance();
       // User selected 4 genres during onboarding:
       final preferred = ['Qawali', 'Sufi', 'Slow and Reverb', 'Bollywood'];
@@ -212,22 +212,13 @@ void main() {
       // ignore: avoid_print
       print('Overall Frequencies across 10 calls: $genreCounts');
 
-      // (b) Verification requirement: No single genre picked 8+/10 times
-      for (final entry in genreCounts.entries) {
-        expect(
-          entry.value < 8,
-          isTrue,
-          reason: 'Genre "${entry.key}" was picked ${entry.value} times (>=8/10), indicating excessive convergence!',
-        );
+      // New rule: every call is a window of ONLY the selected
+      // genres, and across calls every pick gets its turn.
+      for (final selection in callSelections) {
+        expect(selection.every(preferred.contains), isTrue);
+        expect(selection.toSet().length, selection.length);
       }
-
-      // Verify that multiple onboarding preferred genres were selected across the 10 calls
-      final selectedPreferred = preferred.where((p) => (genreCounts[p] ?? 0) > 0).toList();
-      expect(
-        selectedPreferred.length >= 3,
-        isTrue,
-        reason: 'Expected at least 3 distinct preferred genres to be picked across 10 calls, got: $selectedPreferred',
-      );
+      expect(genreCounts.keys.toSet(), preferred.toSet());
     });
   });
 }

@@ -73,10 +73,10 @@ void main() {
     expect(taste.topArtists.first.value, lessThanOrEqualTo(2.0));
     expect(taste.personalizedQueries(), isEmpty);
     final trending = taste.trendingSection(const []);
-    expect(trending.label, 'Trending in Pakistan & Bollywood');
-    // A Hollywood pick renames and re-aims the section.
+    expect(trending.label, 'Trending');
+    // A Hollywood pick re-aims the mix; heading stays just Trending.
     final hollywood = taste.trendingSection(const ['Hollywood']);
-    expect(hollywood.label, 'Trending in Hollywood');
+    expect(hollywood.label, 'Trending');
     expect(hollywood.queries.first, contains('English'));
   });
 
