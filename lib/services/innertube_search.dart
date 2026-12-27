@@ -100,6 +100,104 @@ class InnertubeSearchClient {
     return _toPage(parsed);
   }
 
+  /// YouTube Music radio mix for a seed song — the same RDAMVM
+  /// queue YMusic/YT Music show as "Mix - song 50+". One request
+  /// returns ~50 related tracks (genre/mood/artist-similarity
+  /// ranked by YouTube itself), guest mode, no account needed.
+  Future<List<Video>> radioMix(
+    String videoId, {
+    CancelToken? cancelToken,
+  }) async {
+    final body = {
+      'context': {
+        'client': {
+          'clientName': 'WEB_REMIX',
+          'clientVersion': '1.20231204.01.00',
+          'hl': 'en',
+          'gl': 'PK',
+        },
+      },
+      'videoId': videoId,
+      'playlistId': 'RDAMVM$videoId',
+      'isAudioOnly': true,
+    };
+    final response = await _dio.post<String>(
+      'https://music.youtube.com/youtubei/v1/next'
+      '?key=AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30',
+      data: jsonEncode(body),
+      cancelToken: cancelToken,
+      options: Options(
+        responseType: ResponseType.plain,
+        headers: const {
+          'Origin': 'https://music.youtube.com',
+          'Referer': 'https://music.youtube.com/',
+          'X-YouTube-Client-Name': '67',
+          'X-YouTube-Client-Version': '1.20231204.01.00',
+        },
+      ),
+    );
+    final data = response.data;
+    if (data == null || data.isEmpty) return const [];
+    final parsed = await compute(_parseRawRadio, data);
+    return _toPage({'videos': parsed, 'token': null}).videos;
+  }
+
+  @visibleForTesting
+  static List<Map<String, dynamic>> parseRadioResponseForTest(
+          Map<String, dynamic> data) =>
+      _parseRadioResponse(data);
+
+  /// Walk the whole tree for playlistPanelVideoRenderer rows —
+  /// YT moves the panel around; the row shape is stable.
+  static List<Map<String, dynamic>> _parseRadioResponse(
+      Map<String, dynamic> data) {
+    final out = <Map<String, dynamic>>[];
+    final seen = <String>{};
+    void walk(dynamic node) {
+      if (node is Map) {
+        final r = node['playlistPanelVideoRenderer'];
+        if (r is Map) {
+          final id = r['videoId'] as String?;
+          final title = _runsText(r['title']);
+          if (id != null && id.isNotEmpty && title != null &&
+              seen.add(id)) {
+            final artist = _runsText(r['shortBylineText']) ??
+                (_runsText(r['longBylineText']) ?? 'Unknown')
+                    .split('•')
+                    .first
+                    .trim();
+            final duration = _parseDuration(
+                _runsText(r['lengthText']) ??
+                    (r['lengthText'] as Map?)?['simpleText'] as String?);
+            out.add({
+              'id': id,
+              'title': title,
+              'author': artist.isEmpty ? 'Unknown' : artist,
+              // Radio rows carry no channelId; Video requires a
+              // valid one — use a stable placeholder channel.
+              'channelId': 'UC0000000000000000000000',
+              'published': null,
+              'description': '',
+              'durationSec': duration?.inSeconds,
+              'views': 0,
+              'live': false,
+            });
+          }
+        }
+        for (final v in node.values) {
+          walk(v);
+        }
+      } else if (node is List) {
+        for (final v in node) {
+          walk(v);
+        }
+      }
+    }
+
+    walk(data);
+    return out;
+  }
+
   /// Next page using a continuation token from a previous page.
   Future<InnertubeSearchPage> nextPage(
     String continuationToken, {
@@ -438,6 +536,10 @@ class InnertubeSearchClient {
     return false;
   }
 }
+
+List<Map<String, dynamic>> _parseRawRadio(String raw) =>
+    InnertubeSearchClient._parseRadioResponse(
+        jsonDecode(raw) as Map<String, dynamic>);
 
 Map<String, dynamic> _parseRawSearch(String raw) =>
     InnertubeSearchClient._parseSearchResponse(

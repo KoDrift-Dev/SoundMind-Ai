@@ -30,8 +30,26 @@ const _titleFillerWords = {
 /// "Afreen Afreen", "Afreen Afreen NEW Dance..." and
 /// "Afreen Afreen | Official Video" all share one key. Bracketed
 /// parts, everything after |, feat. tails and filler words go.
+const _urduWordMap = {
+  'چن': 'chan', 'چنا': 'chana', 'کتھاں': 'kithan', 'کتھا': 'kitha',
+  'گزاری': 'guzari', 'گزار': 'guzar', 'رات': 'raat', 'دل': 'dil',
+  'عشق': 'ishq', 'محبت': 'mohabbat', 'پیار': 'pyar', 'جان': 'jaan',
+  'زندگی': 'zindagi', 'میرا': 'mera', 'میری': 'meri', 'تیرا': 'tera',
+  'تیری': 'teri', 'تم': 'tum', 'میں': 'mein', 'ہے': 'hai',
+  'نہیں': 'nahi', 'کیا': 'kya', 'کبھی': 'kabhi', 'بھی': 'bhi',
+  'اور': 'aur', 'سے': 'se', 'کو': 'ko', 'کا': 'ka', 'کی': 'ki',
+  'کے': 'ke', 'درد': 'dard', 'جدائی': 'judai', 'وفا': 'wafa',
+  'بے': 'be', 'صنما': 'sanam', 'صنم': 'sanam', 'یار': 'yaar',
+  'سجن': 'sajan', 'ماہی': 'mahi', 'ڈھولا': 'dhola', 'ہیر': 'heer',
+  'رانجھا': 'ranjha', 'بلھے': 'bulleh', 'شاہ': 'shah', 'اللہ': 'allah',
+  'نبی': 'nabi', 'مدینہ': 'madina', 'کلام': 'kalam', 'قوالی': 'qawali',
+};
+
 String normalizeSongTitle(String title) {
   var t = title.toLowerCase();
+  // Transliterate common Urdu-script words so an Urdu-title upload
+  // ("چن کتھاں گزاری رات") matches roman uploads of the same song.
+  _urduWordMap.forEach((urdu, roman) => t = t.replaceAll(urdu, ' $roman '));
   t = t.replaceAll(RegExp(r'[\(\[\{][^\)\]\}]*[\)\]\}]'), ' ');
   t = t.split('|').first;
   t = t.split(RegExp(r'\s+(?:feat\.?|ft\.?|featuring)\s+')).first;
@@ -54,12 +72,27 @@ const _genericTitleWords = {
   'ishq', 'pyar', 'mohabbat', 'main', 'mein', 'hai', 'ho', 'na',
   'ki', 'ka', 'ke', 'ko', 'se', 'bhi', 'aur', 'zindagi', 'sanam',
   'jaan', 'hi', 'the', 'a', 'an', 'my', 'your', 'love', 'song',
+  // Genre/series/channel words are not song identity:
+  // "Coke Studio ..." uploads are different songs.
+  'coke', 'studio', 'season', 'punjabi', 'bollywood', 'pakistani',
+  'urdu', 'hindi', 'qawali', 'qawwali', 'ghazal', 'sufi', 'romantic',
+  'lofi', 'remix', 'ost', 'drama', 'latest', 'viral', 'trending',
 };
 
 /// Spelling-variant tolerant word equality ("takre" ~ "takraan" is
 /// too far, but "takre" ~ "takray" / "afreen" ~ "afrin" collapse).
 bool _wordEq(String a, String b) {
   if (a == b) return true;
+  // Prefix variants: chan/chana, kita/kithan, guzari/guzariyan.
+  final short = a.length <= b.length ? a : b;
+  final long = a.length <= b.length ? b : a;
+  if (short.length >= 4 && long.startsWith(short)) return true;
+  if (short.length >= 4 &&
+      long.length - short.length <= 2 &&
+      long.substring(0, short.length - 1) ==
+          short.substring(0, short.length - 1)) {
+    return true; // kita ~ kithan (shared stem, tail differs)
+  }
   if (a.length < 5 || b.length < 5) return false;
   if ((a.length - b.length).abs() > 1) return false;
   var diff = 0;
@@ -145,6 +178,19 @@ bool isSameSongTitle(String a, String b,
       coreLong.length == 1) {
     return true;
   }
+  // Two shared DISTINCTIVE words anywhere in the core titles =
+  // same song variants ("Chana Kithan Guzari Aasyi Raat" vs
+  // "Chan Kita guzari hey": chan~chana + guzari). Generic words
+  // (dil/tum/ishq...) never count toward the two.
+  bool distinctive(String w) =>
+      w.length >= 4 && !_genericTitleWords.contains(w);
+  var sharedDistinctive = 0;
+  for (final w in coreA.where(distinctive).toSet()) {
+    if (coreB.where(distinctive).any((o) => _wordEq(w, o))) {
+      sharedDistinctive++;
+    }
+  }
+  if (sharedDistinctive >= 2) return true;
   // Same distinctive opening two words, even when the rest of the
   // upload title is channel/artist noise in different places.
   if (coreA.length >= 2 &&

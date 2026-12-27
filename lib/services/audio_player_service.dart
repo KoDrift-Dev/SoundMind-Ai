@@ -1623,6 +1623,60 @@ class AudioPlayerService extends ChangeNotifier {
     return true;
   }
 
+  /// Queues a whole online mix (up to ~49 tracks) as visible
+  /// placeholders, then resolves streams paced one at a time
+  /// (8s apart, background) so the queue shows the full 50-song
+  /// mix without a resolve burst. Already-played songs and
+  /// same-song variants are skipped by addToQueue dedupe.
+  Future<void> queueOnlineMixTracks(
+      List<OnlineSearchResult> items) async {
+    final placeholders = <Track>[];
+    for (final item in items) {
+      final track = Track(
+        onlineId: item.id,
+        title: item.title,
+        artist: item.artist,
+        album: item.album,
+        artUrl: item.thumbnailUrl ?? '',
+        isMusic: true,
+        isResolving: true,
+      );
+      if (await addToQueue(track, dedupeSameSong: true)) {
+        _queuedOnlineIds.add(item.id);
+        placeholders.add(track);
+      }
+    }
+    debugPrint(
+        'AudioPlayerService: mix queued (${placeholders.length} tracks), resolving paced...');
+    for (final track in placeholders) {
+      // User moved on / queue cleared: stop resolving this mix.
+      if (!currentPlaylist.contains(track)) break;
+      if (track.filePath != null && track.filePath!.startsWith('http')) {
+        continue;
+      }
+      // Cool period: do not hammer; placeholders resolve on reach
+      // via load-failure recovery / Retry.
+      if (YoutubeService.instance.botCooldownRemaining != null) break;
+      try {
+        final streamUrl = await YoutubeService.instance
+            .getAudioStreamUrl(track.onlineId!, background: true);
+        final idx = currentPlaylist.indexOf(track);
+        if (streamUrl != null && streamUrl.isNotEmpty && idx >= 0) {
+          track.filePath = streamUrl;
+          track.isResolving = false;
+          if (_playlistSource != null && idx < _playlistSource!.length) {
+            try {
+              await _playlistSource!.removeAt(idx);
+              await _playlistSource!.insert(idx, _createAudioSource(track));
+            } catch (_) {}
+          }
+          notifyListeners();
+        }
+      } catch (_) {}
+      await Future.delayed(const Duration(seconds: 8));
+    }
+  }
+
   /// Inserts a verified music track as the next item to play in the active queue.
   Future<bool> insertNext(Track track) async {
     if (!track.isMusic) {

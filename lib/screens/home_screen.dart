@@ -165,10 +165,14 @@ class _OnlineMix {
   final String title;
   final List<OnlineSearchResult> tracks;
 
+  /// YMusic-style radio mix (RDAMVM, ~50 tracks) vs genre search mix.
+  final bool isRadio;
+
   const _OnlineMix({
     required this.genre,
     required this.title,
     required this.tracks,
+    this.isRadio = false,
   });
 }
 
@@ -1020,7 +1024,17 @@ class _HomeScreenState extends State<HomeScreen>
         ...trending.queries,
         if (personalized.isEmpty) ..._trendingQueryVariants,
       }.toList();
-      final popularQuery = trendingPool[rotation % trendingPool.length];
+      var popularQuery = trendingPool[rotation % trendingPool.length];
+      // Two top sections = two different categories, and when taste
+      // drives Featured, Popular keeps one universal trending slot —
+      // the feed is a mix of categories, never one genre/singer.
+      if (preferred.isEmpty && personalized.isNotEmpty) {
+        popularQuery =
+            _trendingQueryVariants[rotation % _trendingQueryVariants.length];
+      } else if (popularQuery == featuredQuery && trendingPool.length > 1) {
+        popularQuery =
+            trendingPool[(rotation + 1) % trendingPool.length];
+      }
 
       final featuredRaw = await _safeFeedSearch(
         _youtubeService.searchVideosPage(featuredQuery,
@@ -1174,7 +1188,17 @@ class _HomeScreenState extends State<HomeScreen>
             );
           }
           _newReleasesPool = newReleases.take(30).toList();
-          _becausePool = taste.rankOnline(becauseResults).take(24).toList();
+          // Similar artists, not the same singer's catalogue: cap
+          // the seed artist at 3 in the Because pool.
+          final becauseRanked = taste.rankOnline(becauseResults);
+          var seedArtistCount = 0;
+          _becausePool = becauseRanked.where((t) {
+            if (t.artist.toLowerCase().contains(
+                (becauseArtist ?? '').toLowerCase())) {
+              return ++seedArtistCount <= 3;
+            }
+            return true;
+          }).take(24).toList();
           _becauseArtist = becauseArtist;
           _topGenrePool = taste.rankOnline(topGenreResults).take(24).toList();
           _topGenreLabel = topGenre;
@@ -1404,72 +1428,110 @@ class _HomeScreenState extends State<HomeScreen>
       _mixesError = null;
     });
     try {
-      final List<String> chosenGenres = await _selectFeedGenres(
-        weightedCount: 3,
-        discoveryCount: 1,
-      );
-      debugPrint('DEBUG: [HomeScreen] _loadMixes selected genres: $chosenGenres');
+      // YMusic-style Curated Mixes = YouTube Music radio (RDAMVM,
+      // ~50 tracks) seeded by songs from DIFFERENT categories —
+      // recent plays first, then feed/trending, then genre search
+      // (first-time user: universal trending seeds). One seed per
+      // category + per artist, so mixes never repeat one singer.
+      final seeds = <({OnlineSearchResult track, String label})>[];
+      final usedArtists = <String>{};
+      final usedCategories = <String>{};
+      void addSeed(OnlineSearchResult t, String label) {
+        if (seeds.length >= 4 || t.id.isEmpty || t.id.contains('___')) {
+          return;
+        }
+        final artistKey = normalizeArtistName(t.artist);
+        final category =
+            TasteProfileService.classifyCategories(t.title, t.artist)
+                    .firstOrNull ??
+                label;
+        if (usedArtists.contains(artistKey) ||
+            usedCategories.contains(category)) {
+          return;
+        }
+        if (seeds.any((e) =>
+            isSameSongTitle(e.track.title, t.title,
+                artistA: e.track.artist, artistB: t.artist))) {
+          return;
+        }
+        usedArtists.add(artistKey);
+        usedCategories.add(category);
+        seeds.add((track: t, label: category));
+      }
 
-      // Page 1 only: rotated deep pages walk multiple requests through
-      // the single search slot and timed out empty. Genre selection
-      // already rotates, which varies the mixes.
-      const mixPage = 1;
+      // 1) Recently played (their categories drive the mixes).
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final raw = prefs.getString('online_play_history');
+        if (raw != null && raw.isNotEmpty) {
+          final decoded = jsonDecode(raw);
+          if (decoded is List) {
+            for (final e in decoded.take(30)) {
+              if (e is Map && seeds.length < 2) {
+                addSeed(
+                  OnlineSearchResult(
+                    id: '${e['id'] ?? ''}',
+                    title: '${e['title'] ?? ''}',
+                    artist: '${e['artist'] ?? ''}',
+                    thumbnailUrl: e['thumbnailUrl'] as String?,
+                    source: 'YouTube',
+                  ),
+                  '${e['genre'] ?? 'Radio'}',
+                );
+              }
+            }
+          }
+        }
+      } catch (_) {}
 
-      Future<_OnlineMix?> loadGenre(String genre) async {
-        try {
+      // 2) Feed pools already on screen (trending/featured).
+      for (final t in [..._popularOnlinePool, ..._featuredOnlinePool]) {
+        if (seeds.length >= 4) break;
+        addSeed(t, 'Trending');
+      }
+
+      // 3) First-time / thin feed: genre search seeds (selected
+      // genres, else universal desi mix) — radio expands each.
+      if (seeds.length < 4) {
+        final genres = await _selectFeedGenres(
+          weightedCount: 3,
+          discoveryCount: 1,
+        );
+        for (final genre in genres) {
+          if (seeds.length >= 4) break;
           final results = await _safeFeedSearch(
             _youtubeService.searchVideosPage(
                 YoutubeService.queryForGenre(genre),
-                page: mixPage,
+                page: 1,
                 targetGenre: genre),
-            'Mix "$genre"',
+            'Mix seed "$genre"',
           );
-
-          final filteredTracks = results.where((track) {
-            final dur = track.duration?.trim() ?? '';
-            // If duration contains hours (e.g. 1:23:45)
-            if (dur.split(':').length > 2) return false;
-            if (dur.contains(':')) {
-              final mins = int.tryParse(dur.split(':')[0]) ?? 0;
-              if (mins > 10) return false;
-            }
-            final titleLower = track.title.toLowerCase();
-            if (titleLower.contains('1 hour') ||
-                titleLower.contains('2 hour') ||
-                titleLower.contains('3 hour') ||
-                titleLower.contains('hours') ||
-                titleLower.contains('full album') ||
-                titleLower.contains('megamix') ||
-                titleLower.contains('compilation') ||
-                titleLower.contains('non stop') ||
-                titleLower.contains('nonstop') ||
-                titleLower.contains('jukebox') ||
-                titleLower.contains('24/7') ||
-                titleLower.contains('dj mix')) {
-              return false;
-            }
-            return true;
-          }).take(12).toList();
-
-          if (filteredTracks.isNotEmpty) {
-            return _OnlineMix(
-              genre: genre,
-              title: '$genre Mix',
-              tracks: filteredTracks,
-            );
+          for (final t in results) {
+            final before = seeds.length;
+            addSeed(t, genre);
+            if (seeds.length > before) break;
           }
-        } catch (_) {}
-        return null;
+        }
       }
 
-      // One genre at a time (searches serialize in one slot anyway),
-      // each mix shown as soon as it lands.
-      final List<_OnlineMix> loaded = [];
-      for (final genre in chosenGenres) {
-        final mix = await loadGenre(genre);
-        if (mix != null) loaded.add(mix);
-        if (mounted && loaded.isNotEmpty) {
-          setState(() => _mixes = List.of(loaded));
+      // Radio-expand each seed serially (search slot paces it),
+      // showing each mix as it lands.
+      final loaded = <_OnlineMix>[];
+      for (final seed in seeds) {
+        final tracks = await _youtubeService.getRadioMix(
+            seed.track.id, seed.track.title, seed.track.artist);
+        if (tracks.length >= 8) {
+          final shortTitle = seed.track.title
+              .split(RegExp(r'\s+[-|]\s+|\s*\|\s*'))
+              .first
+              .trim();
+          loaded.add(_OnlineMix(
+            genre: seed.label,
+            title: 'Mix - $shortTitle',
+            tracks: tracks,
+            isRadio: true,
+          ));
+          if (mounted) setState(() => _mixes = List.of(loaded));
         }
       }
 
@@ -1481,7 +1543,7 @@ class _HomeScreenState extends State<HomeScreen>
         if (loaded.isNotEmpty) {
           NotificationService.instance.addRecommendation(
             'Mixes Ready',
-            'Fresh mixes for ${chosenGenres.take(3).join(", ")} are ready.',
+            'Fresh 50+ radio mixes are ready.',
             type: 'online',
           );
         }
@@ -1566,7 +1628,13 @@ class _HomeScreenState extends State<HomeScreen>
       }
 
       if (mounted) {
-        final fresh = _dropPreviouslyShown(results, 8, _lastSinglesIds);
+        final fresh = dedupeSameSongs(
+          _dropPreviouslyShown(results, 8, _lastSinglesIds),
+          titleOf: (t) => t.title,
+          artistOf: (t) => t.artist,
+          avoidTitles:
+              _popularOnlinePool.take(20).map((t) => t.title).toList(),
+        );
         setState(() {
           _singles = fresh;
           _isSinglesLoading = false;
@@ -1758,34 +1826,10 @@ class _HomeScreenState extends State<HomeScreen>
     );
     _recordOnlinePlayHistory(first, genre: mix.genre);
 
-    // Queue continuation
-    Future.microtask(() async {
-      final fresh = remaining
-          .where((item) => !AudioPlayerService.instance
-              .wasPlayedOnline(item.id, item.title, item.artist))
-          .take(3);
-      for (final item in fresh) {
-        try {
-          final streamUrl = await _youtubeService
-              .getAudioStreamUrl(item.id, background: true);
-          if (streamUrl != null && streamUrl.isNotEmpty) {
-            await AudioPlayerService.instance.addToQueue(
-              Track(
-                onlineId: item.id,
-                filePath: streamUrl,
-                title: item.title,
-                artist: item.artist,
-                album: item.album,
-                artUrl: item.thumbnailUrl ?? '',
-                isMusic: true,
-                isResolving: false,
-              ),
-              dedupeSameSong: true,
-            );
-          }
-        } catch (_) {}
-      }
-    });
+    // Whole mix goes into the queue (50 songs visible), streams
+    // resolve paced in the background — not just 3 songs.
+    Future.microtask(
+        () => AudioPlayerService.instance.queueOnlineMixTracks(remaining));
   }
 
   void _loadOnlineTabIfNeeded() {
@@ -4517,7 +4561,7 @@ void _showMixDetailSheet({
                             ),
                             const SizedBox(height: 3),
                             Text(
-                              '${mix.tracks.length} curated tracks • ${mix.genre}',
+                              '${mix.tracks.length >= 50 ? '50+' : mix.tracks.length} tracks • ${mix.genre}${mix.isRadio ? ' Radio' : ''}',
                               style: TextStyle(
                                 fontFamily: AppTypography.uiFont,
                                 fontSize: 12,
@@ -4828,7 +4872,7 @@ class _OnlineMixCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    '${mix.tracks.length} tracks',
+                    '${mix.tracks.length >= 50 ? '50+' : mix.tracks.length} tracks',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(

@@ -14,6 +14,7 @@ import '../online/models/online_search_result.dart';
 import '../utils/duration_formatter.dart';
 import 'innertube_player.dart';
 import 'innertube_search.dart';
+import 'queue_mix.dart';
 
 /// Custom [YoutubeHttpClient] with tuned socket timeouts, connection pooling,
 /// modern browser headers, and resilience against YouTube's `HEAD` probe on
@@ -619,7 +620,12 @@ class YoutubeService {
         ),
       );
     }
-    return results;
+    // Same-song variants (different channels/languages/spellings)
+    // collapse at the source, so feed/queue/mixes never show
+    // "Chan Kitha" three times. Manual search keeps variants —
+    // there the user asked for that song.
+    return dedupeSameSongs(results,
+        titleOf: (t) => t.title, artistOf: (t) => t.artist);
   }
 
   bool _isCancelledError(Object e) =>
@@ -879,6 +885,57 @@ class YoutubeService {
       debugPrint('YoutubeService paged search error (${e.runtimeType}): $e');
       return [];
     }
+  }
+
+  /// YMusic-style Mix: YouTube Music radio (RDAMVM) seeded by one
+  /// song — ~50 tracks ranked by YouTube's own genre/mood/artist
+  /// similarity. Cached + serial search slot (pacing untouched).
+  /// Falls back to related/search when radio returns too little
+  /// (small-channel uploads sometimes get no radio).
+  Future<List<OnlineSearchResult>> getRadioMix(
+    String videoId,
+    String title,
+    String artist,
+  ) async {
+    if (videoId.isEmpty) return const [];
+    final radio = await _cachedSearch('radio|$videoId', () async {
+      try {
+        final videos = await _withSearchSlot(
+          (ct) => _innertube
+              .radioMix(videoId, cancelToken: ct)
+              .timeout(_attemptTimeout),
+        );
+        return _mapVideos(videos);
+      } catch (e) {
+        debugPrint(
+            'YoutubeService: radio mix failed (${e.runtimeType}), fallback');
+        return <OnlineSearchResult>[];
+      }
+    });
+    var tracks = radio;
+    if (tracks.length < 15) {
+      final related =
+          await getRelatedOrAutoNextTracks(videoId, title, artist);
+      final seen = tracks.map((t) => t.id).toSet();
+      tracks = [
+        ...tracks,
+        ...related.where((t) => seen.add(t.id)),
+      ];
+    }
+    // Seed first (Mix starts with its song), variants collapsed,
+    // artists spread so the mix is not one singer in a row.
+    final seed = tracks.where((t) => t.id == videoId).toList();
+    final rest = spreadByArtist(
+      dedupeSameSongs(
+        tracks.where((t) => t.id != videoId).toList(),
+        titleOf: (t) => t.title,
+        artistOf: (t) => t.artist,
+        avoidTitles: [title],
+      ),
+      artistOf: (t) => t.artist,
+      avoidFirstArtist: artist,
+    );
+    return [...seed, ...rest].take(50).toList();
   }
 
   Future<List<OnlineSearchResult>> getRelatedOrAutoNextTracks(

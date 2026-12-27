@@ -55,7 +55,7 @@ void main() {
         reason: 'top of feed must be a mix of singers, not one artist');
   });
 
-  test('repeated listening earns one similar-artists query, not fixed region',
+  test('repeated listening still does not make artist-driven feed',
       () async {
     for (var i = 0; i < 4; i++) {
       await taste.recordPlay(
@@ -66,21 +66,18 @@ void main() {
       );
     }
 
-    expect(taste.becauseArtist, 'Kaifi Khalil');
-    // Artist weight is capped however often he is played.
-    expect(taste.topArtists.first.value, lessThanOrEqualTo(6.0));
-
-    final queries = taste.personalizedQueries();
-    expect(queries.first, contains('trending'));
-    expect(queries.where((q) => q.contains('Kaifi Khalil')).length, 1);
-    // Trending follows taste now — no fixed Pakistan/Bollywood anchor.
-    expect(queries.any((q) => q.contains('Pakistani')), isFalse);
+    // Category-first algorithm: 5 plays of one song earn neither a
+    // Because section nor artist queries. No category signal in the
+    // title = feed stays universal.
+    expect(taste.becauseArtist, isNull);
+    expect(taste.topArtists.first.value, lessThanOrEqualTo(2.0));
+    expect(taste.personalizedQueries(), isEmpty);
     final trending = taste.trendingSection(const []);
-    expect(trending.label, 'Trending for You');
+    expect(trending.label, 'Trending in Pakistan & Bollywood');
     // A Hollywood pick renames and re-aims the section.
     final hollywood = taste.trendingSection(const ['Hollywood']);
     expect(hollywood.label, 'Trending in Hollywood');
-    expect(hollywood.queries.first, contains('Hollywood'));
+    expect(hollywood.queries.first, contains('English'));
   });
 
   test('strong profile still cannot flood a section with one singer',

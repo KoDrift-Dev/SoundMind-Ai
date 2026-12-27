@@ -32,7 +32,7 @@ class TasteProfileService {
 
   // Hard caps so no single artist/genre/keyword can dominate ranking,
   // however often it is played in one sitting.
-  static const double _artistCap = 6.0;
+  static const double _artistCap = 2.0;
   static const double _genreCap = 10.0;
   static const double _keywordCap = 4.0;
 
@@ -83,6 +83,13 @@ class TasteProfileService {
             _recentSearches.addAll(searches.map((e) => e.toString()).take(30));
           }
           _eventCount = (decoded['events'] as num?)?.toInt() ?? 0;
+          // v2 (27 Dec): old profiles learned the ARTIST + every title
+          // word, so one song flooded the feed with that singer. Drop
+          // those two maps once; learned categories/searches stay.
+          if (decoded['v'] != 2) {
+            _artists.clear();
+            _keywords.clear();
+          }
           _lastDecayMs = (decoded['lastDecay'] as num?)?.toInt() ?? 0;
         }
       }
@@ -137,6 +144,7 @@ class TasteProfileService {
         await prefs.setString(
           _key,
           jsonEncode({
+            'v': 2,
             'artists': _artists,
             'genres': _genres,
             'keywords': _keywords,
@@ -153,13 +161,6 @@ class TasteProfileService {
 
   // ── Signal recording ────────────────────────────────────────────────
 
-  static const Set<String> _stopWords = {
-    'the', 'and', 'feat', 'ft', 'official', 'video', 'audio', 'song',
-    'songs', 'music', 'lyrics', 'lyrical', 'hd', 'full', 'new', 'latest',
-    'hits', 'hit', 'best', 'top', 'with', 'from', 'pakistani', 'indian',
-    'desi', 'viral', 'trending', 'playlist',
-  };
-
   /// Language / mood / style hints worth learning from titles & queries.
   static const List<String> _signalWords = [
     'punjabi', 'urdu', 'hindi', 'english', 'qawali', 'qawwali', 'sufi',
@@ -175,13 +176,71 @@ class TasteProfileService {
     for (final w in _signalWords) {
       if (lower.contains(w)) found.add(w);
     }
-    for (final token in lower.split(RegExp(r'[^a-z0-9]+'))) {
-      if (token.length >= 4 && !_stopWords.contains(token)) {
-        found.add(token);
-      }
-    }
+    // ONLY style/category signal words. Arbitrary title tokens
+    // ("chan", "kitha") used to be learned, so the same song's words
+    // boosted every upload of it — the feed must learn the song's
+    // CATEGORY, never the song itself.
     return found.take(8).toList();
   }
+
+
+  /// Category = genre/mood/language family of a song. This is what
+  /// the feed learns from a play (like YouTube/YMusic): one Punjabi
+  /// romantic song teaches "Punjabi + Romantic", NOT that singer.
+  static const Map<String, List<String>> _categorySignals = {
+    'Punjabi': ['punjabi', 'bhangra', 'speed records', 'white hill music', 'geet mp3', 'desi melodies'],
+    'Bollywood': ['bollywood', 'hindi song', 't-series', 'zee music', 'sony music india', 'yrf', 'tips official', 'saregama'],
+    'Pakistani': ['pakistani', 'urdu song', 'urdu pop'],
+    'Coke Studio': ['coke studio'],
+    'Qawali': ['qawali', 'qawwali', 'nusrat fateh', 'rahat fateh'],
+    'Sufi': ['sufi', 'kalam', 'bulleh shah', 'shah hussain'],
+    'Ghazal': ['ghazal', 'mehdi hassan', 'ghulam ali', 'jagjit singh'],
+    'OST': ['ost', 'drama ost', 'original soundtrack', 'ary digital', 'har pal geo', 'hum tv', 'geo entertainment'],
+    'Romantic': ['romantic', 'love song', 'ishq', 'mohabbat', 'pyaar', 'pyar'],
+    'Sad': ['sad song', 'dard', 'judai', 'bewafa', 'tanhai', 'heartbreak', 'broken heart'],
+    'Lo-fi': ['lofi', 'lo-fi', 'lo fi'],
+    'Slow and Reverb': ['slowed', 'reverb'],
+    'Remix': ['remix', 'mashup', 'dj mix', 'party song', 'dance song'],
+    'Rap': ['rap song', 'hip hop', 'trap', 'drill', 'young stunners', 'talha anjum', 'talhah yunus'],
+    'Folk': ['folk', 'saraiki', 'sindhi', 'balochi', 'pashto', 'lok geet'],
+    'Acoustic': ['acoustic', 'unplugged'],
+    'Indie': ['indie'],
+    'Hollywood': ['english song', 'english pop'],
+  };
+
+  static const Map<String, String> _categoryQueries = {
+    'Punjabi': 'Punjabi hit songs Pakistani Indian latest',
+    'Bollywood': 'latest Bollywood hit songs new',
+    'Pakistani': 'latest Pakistani Urdu hit songs new',
+    'Coke Studio': 'Coke Studio Pakistan hit songs',
+    'Qawali': 'qawali Nusrat Fateh Ali Khan Rahat Fateh Ali Khan best',
+    'Sufi': 'sufi kalam Pakistani songs best',
+    'Ghazal': 'ghazal classics Mehdi Hassan Ghulam Ali Jagjit Singh',
+    'OST': 'Pakistani drama OST songs latest hit',
+    'Romantic': 'romantic Urdu Hindi love songs latest hit',
+    'Sad': 'sad Urdu Hindi songs dard bhare latest',
+    'Lo-fi': 'desi lofi Bollywood Pakistani chill songs slowed',
+    'Slow and Reverb': 'slowed reverb Bollywood Pakistani songs latest',
+    'Remix': 'Bollywood Punjabi remix party songs latest',
+    'Rap': 'Pakistani Indian rap hip hop songs latest',
+    'Folk': 'Punjabi Sindhi Saraiki folk songs Pakistani',
+    'Acoustic': 'acoustic unplugged Urdu Hindi Bollywood songs',
+    'Indie': 'Pakistani indie Indian indie songs latest',
+    'Hollywood': 'latest English pop hit songs trending',
+  };
+
+  /// Categories a song belongs to, from title + artist/channel.
+  static List<String> classifyCategories(String title, String artist) {
+    final text = '$title $artist'.toLowerCase();
+    final out = <String>[];
+    _categorySignals.forEach((category, signals) {
+      if (signals.any(text.contains)) out.add(category);
+    });
+    return out;
+  }
+
+  static String queryForCategory(String category) =>
+      _categoryQueries[category] ?? YoutubeService.queryForGenre(category);
 
   void _bump(Map<String, double> map, String key, double delta,
       {double cap = 60.0}) {
@@ -207,9 +266,19 @@ class TasteProfileService {
     for (final map in [_artists, _genres, _keywords]) {
       map.updateAll((_, v) => v * 0.98);
     }
-    _bump(_artists, artist, weight * 1.0, cap: _artistCap);
+    // Artist is a whisper, category is the signal: one finished play
+    // moves the singer by 0.3 (cap 2) but its categories by the full
+    // weight. The feed follows genre/mood, never one singer.
+    _bump(_artists, artist, weight * 0.15, cap: _artistCap);
     if (genre != null && genre.isNotEmpty && genre != 'Online') {
       _bump(_genres, genre, weight * 1.0, cap: _genreCap);
+    }
+    for (final category in classifyCategories(title, artist)) {
+      if (genre != null &&
+          category.toLowerCase() == genre.trim().toLowerCase()) {
+        continue;
+      }
+      _bump(_genres, category, weight * 1.0, cap: _genreCap);
     }
     // Learn style words from the title only — never the artist's own
     // name as a keyword, or it double-boosts that artist everywhere.
@@ -217,7 +286,7 @@ class TasteProfileService {
         artist.toLowerCase().split(RegExp(r'[^a-z0-9]+')).toSet();
     for (final kw in _extractKeywords(title)) {
       if (artistTokens.contains(kw)) continue;
-      _bump(_keywords, kw, weight * 0.25, cap: _keywordCap);
+      _bump(_keywords, kw, weight * 0.1, cap: _keywordCap);
     }
     _eventCount++;
     _scheduleSave();
@@ -313,12 +382,15 @@ class TasteProfileService {
     // A search is intent: learn its keywords, and if it names a known
     // artist/genre, boost that directly.
     for (final kw in _extractKeywords(q)) {
-      _bump(_keywords, kw, 0.5, cap: _keywordCap);
+      _bump(_keywords, kw, 0.3, cap: _keywordCap);
+    }
+    for (final category in classifyCategories(q, '')) {
+      _bump(_genres, category, 0.8, cap: _genreCap);
     }
     final lower = q.toLowerCase();
     for (final artist in _artists.keys.toList()) {
       if (lower.contains(artist)) {
-        _bump(_artists, artist, 0.6, cap: _artistCap);
+        _bump(_artists, artist, 0.1, cap: _artistCap);
       }
     }
     for (final genre in _genres.keys.toList()) {
@@ -359,23 +431,29 @@ class TasteProfileService {
     final artistLower = artist.trim().toLowerCase();
     final exact = _artists[artistLower];
     if (exact != null) {
-      score += _saturate(exact, 4.0);
+      score += _saturate(exact, 1.2);
     } else {
       // Partial artist match (collabs, channel names) — only when there
       // is no exact match, never stacked on top of it.
       for (final e in topArtists.take(10)) {
         if (e.key.length >= 4 && artistLower.contains(e.key)) {
-          score += _saturate(e.value, 2.0);
+          score += _saturate(e.value, 0.6);
           break;
         }
       }
     }
-    if (genre != null) {
-      score += _saturate(_genres[genre.trim().toLowerCase()] ?? 0, 2.5);
+    // Category match is the main taste signal.
+    var categoryScore = 0.0;
+    final categories = classifyCategories(title, artist);
+    if (genre != null && genre.isNotEmpty) categories.add(genre);
+    for (final category in categories.toSet()) {
+      categoryScore +=
+          _saturate(_genres[category.trim().toLowerCase()] ?? 0, 3.0);
     }
+    score += categoryScore.clamp(-4.5, 4.5);
     final text = '$title $artist'.toLowerCase();
     for (final kw in _extractKeywords(text)) {
-      score += _saturate(_keywords[kw] ?? 0, 0.6);
+      score += _saturate(_keywords[kw] ?? 0, 0.3);
     }
     return score;
   }
@@ -415,7 +493,9 @@ class TasteProfileService {
       var bestAdjusted = double.negativeInfinity;
       for (var i = 0; i < remaining.length; i++) {
         final repeats = pickedByArtist[artistKey(remaining[i].key.artist)] ?? 0;
-        final adjusted = remaining[i].value - repeats * 3.5;
+        final adjusted = remaining[i].value -
+            repeats * 3.5 -
+            (repeats >= 2 ? (repeats - 1) * 6.0 : 0.0);
         if (adjusted > bestAdjusted) {
           bestAdjusted = adjusted;
           bestIndex = i;
@@ -435,15 +515,19 @@ class TasteProfileService {
   /// cold start (no signal at all) falls back to the general
   /// Bollywood + Pakistani trending mix. Empty = no signal yet.
   List<String> personalizedQueries({int max = 4}) {
-    final artist = becauseArtist;
-    final genre = topGenreLabel;
-    final search = _recentSearches.isNotEmpty ? _recentSearches.first : null;
-    if (artist == null && genre == null && search == null) return const [];
+    // CATEGORY queries only — never an artist-named or raw-search
+    // query. "$artist songs similar" returned that singer's whole
+    // catalogue and flooded the feed (27 Dec report). Top learned
+    // categories rotate so the feed is a mix of the user's genres.
+    final categories = topGenres
+        .where((e) => e.value >= 1.2)
+        .take(3)
+        .map((e) => _titleCase(e.key))
+        .toList();
+    if (categories.isEmpty) return const [];
     final queries = <String>[
-      if (genre != null) YoutubeService.queryForGenre(genre),
-      if (artist != null) '$artist songs similar artists trending latest',
-      if (search != null) '$search songs trending latest',
-      if (genre != null) 'new $genre songs latest hits',
+      for (final c in categories) queryForCategory(c),
+      'new ${categories.first} songs latest hits',
     ];
     return queries.toSet().take(max).toList();
   }
@@ -472,24 +556,12 @@ class TasteProfileService {
       return (
         label: 'Trending in $genre',
         queries: [
-          YoutubeService.queryForGenre(genre),
-          '$genre songs trending latest',
+          queryForCategory(genre),
+          'new $genre songs latest hits',
         ],
       );
     }
-    final artist = becauseArtist;
-    if (artist != null) {
-      return (
-        label: 'Trending for You',
-        queries: ['$artist songs similar artists trending'],
-      );
-    }
-    if (_recentSearches.isNotEmpty) {
-      return (
-        label: 'Trending for You',
-        queries: ['${_recentSearches.first} songs trending latest'],
-      );
-    }
+    // No artist/search-driven trending: category or universal only.
     return (
       label: 'Trending in Pakistan & Bollywood',
       queries: const [
@@ -503,13 +575,15 @@ class TasteProfileService {
   /// "Because you listened to X" is earned, not triggered by one song.
   String? get becauseArtist {
     final top = topArtists;
-    if (top.isEmpty || _eventCount < 5 || top.first.value < 4.5) return null;
+    // Earned only by heavy repeated listening (~7+ finished plays of
+    // one singer), never by one song.
+    if (top.isEmpty || _eventCount < 10 || top.first.value < 1.8) return null;
     return _titleCase(top.first.key);
   }
 
   String? get topGenreLabel {
     final top = topGenres;
-    if (top.isEmpty || top.first.value < 3.0) return null;
+    if (top.isEmpty || top.first.value < 2.5) return null;
     return _titleCase(top.first.key);
   }
 
