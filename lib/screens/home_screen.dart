@@ -23,6 +23,7 @@ import '../services/notification_service.dart';
 import '../services/user_preferences_service.dart';
 import '../widgets/track_artwork.dart';
 import '../widgets/premium_pill.dart';
+import '../widgets/skeleton_loading.dart';
 import '../online/models/online_search_result.dart';
 import '../services/youtube_service.dart';
 import '../services/online_playback_helper.dart';
@@ -257,40 +258,17 @@ class _OnlineThumbState extends State<_OnlineThumb> {
 }
 
 /// Shimmering skeleton block for Online sections while data loads,
-/// so the page never looks empty/broken on slow networks.
-class _OnlineSkeletonBox extends StatefulWidget {
+/// so the page never looks empty/broken on slow networks. Delegates
+/// to the shared app-wide skeleton (widgets/skeleton_loading.dart).
+class _OnlineSkeletonBox extends StatelessWidget {
   final bool isDark;
   final double? width;
   final double? height;
   final double radius;
   const _OnlineSkeletonBox({required this.isDark, this.width, this.height, this.radius = 14});
   @override
-  State<_OnlineSkeletonBox> createState() => _OnlineSkeletonBoxState();
-}
-
-class _OnlineSkeletonBoxState extends State<_OnlineSkeletonBox>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1100),
-  )..repeat(reverse: true);
-  @override
-  void dispose() { _c.dispose(); super.dispose(); }
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _c,
-      builder: (_, __) => Container(
-        width: widget.width,
-        height: widget.height,
-        decoration: BoxDecoration(
-          color: (widget.isDark ? Colors.white : Colors.black)
-              .withValues(alpha: 0.04 + ((_c.value * 8).round() / 8) * 0.05),
-          borderRadius: BorderRadius.circular(widget.radius),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) =>
+      SkeletonBox(isDark: isDark, width: width, height: height, radius: radius);
 }
 
 // ─────────────────────────── Animated Home Icon ───────────────────────────
@@ -599,7 +577,7 @@ class _HomeScreenState extends State<HomeScreen>
   DateTime? _lastLoadMoreSinglesAt;
   int _moreForYouQueryIndex = 0;
   int _feedGeneration = 0;
-  bool _isLoadingFeed = false;
+  bool _isLoadingFeed = true;
   int _feedQueryRotation = 0;
   final YoutubeService _youtubeService = YoutubeService();
 
@@ -609,6 +587,14 @@ class _HomeScreenState extends State<HomeScreen>
   dynamic _topTracksError;
 
   List<_OnlineMix> _mixes = [];
+  bool _isLoadingMoreMixes = false;
+  int _mixesSeedCursor = 0;
+  // Online Trending infinite side-scroll: extra pages appended as
+  // the strip nears its end (same genre-mix rule as the feed).
+  List<OnlineSearchResult> _trendingExtra = [];
+  bool _isLoadingMoreTrending = false;
+  int _trendingCursor = 0;
+  DateTime? _lastLoadMoreTrendingAt;
   bool _isMixesLoading = false;
   dynamic _mixesError;
 
@@ -819,6 +805,9 @@ class _HomeScreenState extends State<HomeScreen>
     if (_isLoadingFeed && !fastRefresh) return;
     final generation = ++_feedGeneration;
     _isLoadingFeed = true;
+    _trendingExtra = [];
+    _trendingCursor = 0;
+    if (mounted) setState(() {});
     try {
       final preferred = UserPreferencesService.instance.getPreferredGenres();
       final taste = TasteProfileService.instance;
@@ -863,8 +852,14 @@ class _HomeScreenState extends State<HomeScreen>
           'Feed "$genre" "$query"',
         );
         if (!mounted || generation != _feedGeneration) return;
-        final cleaned = _suppressRecentVariants(
+        var cleaned = _suppressRecentVariants(
             TasteProfileService.filterForGenre(raw, genre));
+        // A strict marker filter must never starve a whole section:
+        // if it emptied a non-empty result set, keep the raw genre
+        // results (the query itself was already genre-scoped).
+        if (cleaned.isEmpty && raw.isNotEmpty) {
+          cleaned = _suppressRecentVariants(raw);
+        }
         final ranked = taste.rankOnline(cleaned, genre: genre);
         final existing = pools[genre] ?? const <OnlineSearchResult>[];
         final ids = existing.map((t) => t.id).toSet();
@@ -872,14 +867,6 @@ class _HomeScreenState extends State<HomeScreen>
           ...existing,
           ...ranked.where((t) => ids.add(t.id)),
         ];
-      }
-
-      // Candidate generation: one pool per genre in the window.
-      // Searches stay serial through the existing search slot —
-      // playback pacing/cooldown untouched.
-      for (var i = 0; i < window.length; i++) {
-        await fetchGenre(window[i], rotation + i);
-        if (!mounted || generation != _feedGeneration) return;
       }
 
       List<OnlineSearchResult> buildMaster() => interleaveGenrePools(
@@ -893,6 +880,33 @@ class _HomeScreenState extends State<HomeScreen>
             minKeep: 36,
           );
 
+      // Publish sections as soon as ANY genre pool lands. Waiting for
+      // every serial search (4 genres, 8 on a thin refresh) left Home
+      // showing only local Recommended/Your Music — the online
+      // sections looked deleted (27 Dec screenshot).
+      void publishSections() {
+        if (!mounted || generation != _feedGeneration) return;
+        final partial = buildMaster();
+        if (partial.isEmpty) return;
+        final slices = allocateSections(partial, const [18, 24, 18, 36]);
+        setState(() {
+          _featuredOnlinePool = slices[0];
+          _popularOnlinePool = slices[1];
+          _newReleasesPool = slices[2];
+          _yourMusicOnlinePool = slices[3];
+          _onlineFeedPool = partial.take(80).toList();
+        });
+      }
+
+      // Candidate generation: one pool per genre in the window.
+      // Searches stay serial through the existing search slot —
+      // playback pacing/cooldown untouched.
+      for (var i = 0; i < window.length; i++) {
+        await fetchGenre(window[i], rotation + i);
+        if (!mounted || generation != _feedGeneration) return;
+        publishSections();
+      }
+
       var master = buildMaster();
       // Refresh must bring new songs: if seen-history exclusion left
       // the master thin, fetch the NEXT query variant for the window
@@ -901,7 +915,16 @@ class _HomeScreenState extends State<HomeScreen>
         for (var i = 0; i < window.length; i++) {
           await fetchGenre(window[i], rotation + i + 1);
           if (!mounted || generation != _feedGeneration) return;
+          publishSections();
         }
+        master = buildMaster();
+      }
+      if (master.isEmpty && window.isNotEmpty) {
+        // Every genre search came back empty (transient network /
+        // bot-check): one calm page-2 retry on the first genre so
+        // the online sections do not vanish from Home entirely.
+        await fetchGenre(window.first, rotation + 2, page: 2);
+        if (!mounted || generation != _feedGeneration) return;
         master = buildMaster();
       }
       if (master.isEmpty) return;
@@ -921,12 +944,6 @@ class _HomeScreenState extends State<HomeScreen>
         _newReleasesPool = sections[2];
         _yourMusicOnlinePool = sections[3];
         _onlineFeedPool = master.take(80).toList();
-        // Artist/top-genre shelves could pull unselected genres into
-        // the feed; the genre mix above is the whole feed now.
-        _becausePool = [];
-        _becauseArtist = null;
-        _topGenrePool = [];
-        _topGenreLabel = null;
         _moreForYouPool = [];
         _moreForYouPage = 1;
         _moreForYouQueryIndex = 0;
@@ -934,10 +951,72 @@ class _HomeScreenState extends State<HomeScreen>
       _lastFeedOnlineIds = updatedSeen.toSet();
       unawaited(AudioPlayerService.instance
           .publishWidgetOnlineSuggestions(_onlineFeedPool));
+
+      // Restore the earned personal shelves (removed in the genre-mix
+      // rewrite — user asked where the sections went, 27 Dec). They
+      // load AFTER the genre-mix sections are already on screen, and
+      // only when taste has actually earned them.
+      final becauseArtist = taste.becauseArtist;
+      final becauseResults = becauseArtist == null
+          ? <OnlineSearchResult>[]
+          : await _safeFeedSearch(
+              _youtubeService.searchVideosPage(
+                  '$becauseArtist songs similar artists',
+                  page: 1,
+                  targetGenre: 'Trending',
+                  priority: true),
+              'Because "$becauseArtist"',
+            );
+      if (!mounted || generation != _feedGeneration) return;
+      final topGenre = taste.topGenreLabel;
+      final topGenreResults = topGenre == null
+          ? <OnlineSearchResult>[]
+          : await _safeFeedSearch(
+              _youtubeService.searchVideosPage(
+                  YoutubeService.queryForGenre(topGenre),
+                  page: 1,
+                  targetGenre: topGenre,
+                  priority: true),
+              'Top Genre "$topGenre"',
+            );
+      if (!mounted || generation != _feedGeneration) return;
+      setState(() {
+        var seedArtistCount = 0;
+        _becausePool = dedupeSameSongs(
+          _suppressRecentVariants(taste.rankOnline(becauseResults)),
+          titleOf: (t) => t.title,
+          artistOf: (t) => t.artist,
+        ).where((t) {
+          if (becauseArtist != null &&
+              t.artist.toLowerCase().contains(becauseArtist.toLowerCase())) {
+            return ++seedArtistCount <= 3;
+          }
+          return true;
+        }).take(24).toList();
+        _becauseArtist = _becausePool.isEmpty ? null : becauseArtist;
+        var topPool = dedupeSameSongs(
+          _suppressRecentVariants(taste.rankOnline(
+              TasteProfileService.filterForGenre(topGenreResults, topGenre))),
+          titleOf: (t) => t.title,
+          artistOf: (t) => t.artist,
+        );
+        if (topPool.isEmpty && topGenreResults.isNotEmpty) {
+          topPool = dedupeSameSongs(
+            _suppressRecentVariants(taste.rankOnline(topGenreResults)),
+            titleOf: (t) => t.title,
+            artistOf: (t) => t.artist,
+          );
+        }
+        _topGenrePool = topPool.take(24).toList();
+        _topGenreLabel = _topGenrePool.isEmpty ? null : topGenre;
+      });
     } catch (e, st) {
       debugPrint('HomeScreen: _loadOnlineFeedPool error: $e\n$st');
     } finally {
-      if (generation == _feedGeneration) _isLoadingFeed = false;
+      if (generation == _feedGeneration) {
+        _isLoadingFeed = false;
+        if (mounted) setState(() {});
+      }
     }
   }
 
@@ -1158,7 +1237,7 @@ class _HomeScreenState extends State<HomeScreen>
       final usedArtists = <String>{};
       final usedCategories = <String>{};
       void addSeed(OnlineSearchResult t, String label) {
-        if (seeds.length >= 4 || t.id.isEmpty || t.id.contains('___')) {
+        if (seeds.length >= 8 || t.id.isEmpty || t.id.contains('___')) {
           return;
         }
         final artistKey = normalizeArtistName(t.artist);
@@ -1201,7 +1280,7 @@ class _HomeScreenState extends State<HomeScreen>
           if (decoded is List) {
             for (final e in decoded.take(30)) {
               if (e is Map &&
-                  seeds.length < 2 &&
+                  seeds.length < 4 &&
                   seedGenreAllowed('${e['title'] ?? ''}',
                       '${e['artist'] ?? ''}', '${e['genre'] ?? ''}')) {
                 addSeed(
@@ -1222,17 +1301,17 @@ class _HomeScreenState extends State<HomeScreen>
 
       // 2) Feed pools already on screen (trending/featured).
       for (final t in [..._popularOnlinePool, ..._featuredOnlinePool]) {
-        if (seeds.length >= 4) break;
+        if (seeds.length >= 8) break;
         addSeed(t, 'Trending');
       }
 
       // 3) First-time / thin feed: genre search seeds (selected
       // genres, else universal desi mix) — radio expands each.
-      if (seeds.length < 4) {
+      if (seeds.length < 8) {
         final genres = genreWindow(_effectiveGenres(),
             rotation: _feedQueryRotation);
         for (final genre in genres) {
-          if (seeds.length >= 4) break;
+          if (seeds.length >= 8) break;
           final results = await _safeFeedSearch(
             _youtubeService.searchVideosPage(
                 genreQueryForRotation(genre, _feedQueryRotation),
@@ -1420,6 +1499,143 @@ class _HomeScreenState extends State<HomeScreen>
           'Could not load fresh tracks. Please try again.',
         );
       }
+    }
+  }
+
+
+  /// Online Trending infinite side-scroll: appends the next
+  /// genre-mix page when the strip nears its end. Same rule as the
+  /// feed — selected genres interleaved, universal = all genres —
+  /// one paced search at a time, throttled, deduped against what
+  /// is already in the strip. Playback pacing untouched.
+  Future<void> _loadMoreTrending() async {
+    if (_isLoadingMoreTrending || _isLoadingFeed) return;
+    final now = DateTime.now();
+    if (_lastLoadMoreTrendingAt != null &&
+        now.difference(_lastLoadMoreTrendingAt!) <
+            const Duration(seconds: 2)) {
+      return;
+    }
+    _lastLoadMoreTrendingAt = now;
+    setState(() => _isLoadingMoreTrending = true);
+    try {
+      final effective = _effectiveGenres();
+      for (var attempt = 0; attempt < 3; attempt++) {
+        final genre = effective[_trendingCursor % effective.length];
+        final page = 2 + (_trendingCursor ~/ effective.length);
+        _trendingCursor++;
+        final more = await _fetchGenrePool(genre,
+            rotation: _feedQueryRotation + _trendingCursor + attempt,
+            page: page);
+        if (!mounted) return;
+        final existing = <String>{
+          ..._popularOnlinePool.map((t) => t.id),
+          ..._trendingExtra.map((t) => t.id),
+        };
+        final filtered = dedupeSameSongs(
+          more.where((t) => !existing.contains(t.id)).toList(),
+          titleOf: (t) => t.title,
+          artistOf: (t) => t.artist,
+          avoidTitles: [
+            ..._popularOnlinePool.reversed.take(30).map((t) => t.title),
+            ..._trendingExtra.reversed.take(30).map((t) => t.title),
+          ],
+        );
+        if (filtered.isNotEmpty) {
+          setState(() => _trendingExtra = [..._trendingExtra, ...filtered]);
+          break;
+        }
+        await Future.delayed(const Duration(milliseconds: 800));
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _isLoadingMoreTrending = false);
+    }
+  }
+
+  /// Curated Mixes side-scroll: more radio mixes on demand. Seeds
+  /// come from Singles/feed pools and fresh genre searches, never
+  /// repeating an artist/category already on a mix card.
+  Future<void> _loadMoreMixes() async {
+    if (_isLoadingMoreMixes || _isMixesLoading) return;
+    setState(() => _isLoadingMoreMixes = true);
+    try {
+      final usedArtists = <String>{
+        for (final m in _mixes)
+          if (m.tracks.isNotEmpty) normalizeArtistName(m.tracks.first.artist),
+      };
+      final usedTitles = <String>{
+        for (final m in _mixes)
+          if (m.tracks.isNotEmpty) m.tracks.first.title.toLowerCase(),
+      };
+      final seeds = <({OnlineSearchResult track, String label})>[];
+      void addSeed(OnlineSearchResult t, String label) {
+        if (seeds.length >= 4 || t.id.isEmpty || t.id.contains('___')) return;
+        final artistKey = normalizeArtistName(t.artist);
+        if (usedArtists.contains(artistKey) ||
+            usedTitles.contains(t.title.toLowerCase())) {
+          return;
+        }
+        if (seeds.any((e) => isSameSongTitle(e.track.title, t.title,
+            artistA: e.track.artist, artistB: t.artist))) {
+          return;
+        }
+        usedArtists.add(artistKey);
+        seeds.add((track: t, label: label));
+      }
+
+      final pool = [..._singles, ..._onlineFeedPool, ..._trendingExtra];
+      if (pool.isNotEmpty) {
+        final start = (_mixesSeedCursor * 7) % pool.length;
+        for (var i = 0; i < pool.length && seeds.length < 4; i++) {
+          addSeed(pool[(start + i) % pool.length], 'Radio');
+        }
+      }
+      _mixesSeedCursor++;
+      if (seeds.length < 4) {
+        final genres = genreWindow(_effectiveGenres(),
+            rotation: _feedQueryRotation + _mixesSeedCursor);
+        for (final genre in genres) {
+          if (seeds.length >= 4) break;
+          final results = await _fetchGenrePool(genre,
+              rotation: _feedQueryRotation + _mixesSeedCursor,
+              page: 1 + (_mixesSeedCursor % 3));
+          for (final t in results) {
+            final before = seeds.length;
+            addSeed(t, genre);
+            if (seeds.length > before) break;
+          }
+        }
+      }
+
+      for (final seed in seeds) {
+        final tracks = await _youtubeService.getRadioMix(
+            seed.track.id, seed.track.title, seed.track.artist);
+        if (!mounted) return;
+        final mixTracks = tracks.isEmpty
+            ? tracks
+            : [tracks.first, ..._suppressRecentVariants(tracks.skip(1).toList())];
+        if (mixTracks.length >= 8) {
+          final shortTitle = seed.track.title
+              .split(RegExp(r'\s+[-|]\s+|\s*\|\s*'))
+              .first
+              .trim();
+          setState(() {
+            _mixes = [
+              ..._mixes,
+              _OnlineMix(
+                genre: seed.label,
+                title: 'Mix - $shortTitle',
+                tracks: mixTracks,
+                isRadio: true,
+              ),
+            ];
+          });
+        }
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _isLoadingMoreMixes = false);
     }
   }
 
@@ -2147,13 +2363,20 @@ class _HomeScreenState extends State<HomeScreen>
         // ONLY the pool fetched for the labelled genre. Mixing in
         // Featured/feed pools put other genres' songs under the
         // "Trending in <genre>" heading (27 Dec screenshot).
-        trendingTracks: _popularOnlinePool.take(24).toList(),
+        trendingTracks: [
+          ..._popularOnlinePool.take(24),
+          ..._trendingExtra,
+        ],
         trendingLabel: _trendingLabel,
-        isFeedLoading: _isMixesLoading || _isSinglesLoading,
+        isFeedLoading: _isLoadingFeed,
         mixes: _mixes,
         isMixesLoading: _isMixesLoading,
         mixesError: _mixesError,
         onRetryMixes: _loadMixes,
+        onLoadMoreMixes: _loadMoreMixes,
+        isLoadingMoreMixes: _isLoadingMoreMixes,
+        onLoadMoreTrending: _loadMoreTrending,
+        isLoadingMoreTrending: _isLoadingMoreTrending,
         onPlayMix: _playMix,
         singles: _singles,
         isSinglesLoading: _isSinglesLoading,
@@ -2242,6 +2465,7 @@ class _HomeScreenState extends State<HomeScreen>
       topGenreLabel: _topGenreLabel,
       moreForYouPool: _moreForYouPool,
       isLoadingMoreForYou: _isLoadingMoreForYou,
+      isFeedLoading: _isLoadingFeed,
       youtubeService: _youtubeService,
       onPlaySelected: widget.onPlaySelected,
       onNavigateToLibrary: widget.onNavigateToLibrary,
@@ -3020,6 +3244,7 @@ class _HomeBody extends StatelessWidget {
   final String? topGenreLabel;
   final List<OnlineSearchResult> moreForYouPool;
   final bool isLoadingMoreForYou;
+  final bool isFeedLoading;
   final YoutubeService youtubeService;
   final void Function(List<Track>, int) onPlaySelected;
   final void Function(String?) onNavigateToLibrary;
@@ -3050,6 +3275,7 @@ class _HomeBody extends StatelessWidget {
     this.topGenreLabel,
     this.moreForYouPool = const [],
     this.isLoadingMoreForYou = false,
+    this.isFeedLoading = false,
     required this.youtubeService,
     required this.onPlaySelected,
     required this.onNavigateToLibrary,
@@ -3084,9 +3310,26 @@ class _HomeBody extends StatelessWidget {
     // 1. Featured (first) -> 2. Popular Songs (second) -> 3. Your Music (third)
     final Set<String> alreadyShown = {};
 
+    // Offline + online mix in EVERY main section (user 27 Dec:
+    // "enme ab just online q hai offline q ni"). Local candidates
+    // lead with the intelligent rail / heavy rotation, then the
+    // library; the builder interleaves 1 offline / 1 online and
+    // backfills from whichever side has songs, so sections also
+    // show instantly from offline while online is still loading.
+    final localMixPool = <Track>[];
+    final localSeen = <String>{};
+    for (final t in [
+      ...displayRail,
+      ...recommendations.heavyRotation,
+      ...recommendations.dailyMix,
+      ...(filteredTracks.isNotEmpty ? filteredTracks : activeTracks),
+    ]) {
+      if (localSeen.add(_trackUniqueKey(t))) localMixPool.add(t);
+    }
+
     // ── Priority 1: Featured (Personalized to user's selected genres) ──
     final featuredItems = _buildDeduplicatedSection(
-      localPool: const [],
+      localPool: localMixPool,
       onlinePool: effectiveFeaturedPool,
       alreadyShown: alreadyShown,
       targetCount: 6,
@@ -3099,7 +3342,7 @@ class _HomeBody extends StatelessWidget {
 
     // ── Priority 2: Popular Songs (Trending & Latest Pakistani and Indian hits) ──
     final popularItems = _buildDeduplicatedSection(
-      localPool: const [],
+      localPool: localMixPool,
       onlinePool: effectivePopularPool,
       alreadyShown: alreadyShown,
       targetCount: 15,
@@ -3132,7 +3375,17 @@ class _HomeBody extends StatelessWidget {
       return items;
     }
 
-    final newReleaseItems = onlineSection(newReleasesPool, 15);
+    final newReleaseItems = _buildDeduplicatedSection(
+      localPool: localMixPool,
+      onlinePool: newReleasesPool,
+      alreadyShown: alreadyShown,
+      targetCount: 15,
+      minCount: 6,
+    );
+    final newReleaseLocal = newReleaseItems
+        .where((item) => !item.isOnline && item.localTrack != null)
+        .map((item) => item.localTrack!)
+        .toList();
 
     // ── Priority 3: Your Music (Top searches across all genres) ──
     final musicItems = _buildDeduplicatedSection(
@@ -3172,6 +3425,27 @@ class _HomeBody extends StatelessWidget {
             onRescan: onRescan,
           ),
           const SizedBox(height: 24),
+        ],
+
+        // Skeleton first paint: sections never just appear late /
+        // look deleted while the genre-mix feed loads.
+        if (isFeedLoading && featuredItems.isEmpty) ...[
+          _SectionLabel(
+            label: 'For You',
+            icon: Icons.auto_awesome_rounded,
+            accentColor: accentColor,
+          ),
+          const SizedBox(height: 14),
+          SkeletonHero(isDark: isDark),
+          const SizedBox(height: 32),
+          _SectionLabel(
+            label: 'Trending Now',
+            icon: Icons.trending_up_rounded,
+            accentColor: accentColor,
+          ),
+          const SizedBox(height: 14),
+          SkeletonCardStrip(isDark: isDark),
+          const SizedBox(height: 32),
         ],
 
         // ── 1. Hero Carousel (Featured) ──
@@ -3250,7 +3524,7 @@ class _HomeBody extends StatelessWidget {
           const SizedBox(height: 14),
           _PopularSongsStrip(
             items: newReleaseItems,
-            localTracks: const [],
+            localTracks: newReleaseLocal,
             accentColor: accentColor,
             youtubeService: youtubeService,
             onPlaySelected: onPlaySelected,
@@ -3386,17 +3660,7 @@ class _HomeBody extends StatelessWidget {
               onPlaySelected: onPlaySelected,
             ),
           if (isLoadingMoreForYou)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              child: Center(
-                child: SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: CircularProgressIndicator(
-                      strokeWidth: 2.5, color: accentColor),
-                ),
-              ),
-            ),
+            SkeletonTrackRows(isDark: isDark, count: 3),
           const SizedBox(height: 32),
         ],
 
@@ -3592,6 +3856,10 @@ class _OnlineView extends StatelessWidget {
   final bool isMixesLoading;
   final dynamic mixesError;
   final VoidCallback onRetryMixes;
+  final VoidCallback onLoadMoreMixes;
+  final bool isLoadingMoreMixes;
+  final VoidCallback onLoadMoreTrending;
+  final bool isLoadingMoreTrending;
   final void Function(_OnlineMix) onPlayMix;
   final List<OnlineSearchResult> singles;
   final bool isSinglesLoading;
@@ -3618,6 +3886,10 @@ class _OnlineView extends StatelessWidget {
     required this.isMixesLoading,
     required this.mixesError,
     required this.onRetryMixes,
+    required this.onLoadMoreMixes,
+    this.isLoadingMoreMixes = false,
+    required this.onLoadMoreTrending,
+    this.isLoadingMoreTrending = false,
     required this.onPlayMix,
     required this.singles,
     required this.isSinglesLoading,
@@ -3638,6 +3910,8 @@ class _OnlineView extends StatelessWidget {
         _OnlineTopTracksStrip(
           tracks: tracks,
           isLoading: loading,
+          onLoadMore: onLoadMoreTrending,
+          isLoadingMore: isLoadingMoreTrending,
           isDark: isDark,
           accentColor: onlineAccent,
           youtubeService: youtubeService,
@@ -3715,6 +3989,8 @@ class _OnlineView extends StatelessWidget {
           _OnlineMixesRow(
             mixes: mixes,
             isLoading: isMixesLoading,
+            onLoadMore: onLoadMoreMixes,
+            isLoadingMore: isLoadingMoreMixes,
             isDark: isDark,
             accentColor: onlineAccent,
             onTapMix: (mix) {
@@ -4019,6 +4295,8 @@ class _OnlineSectionHeader extends StatelessWidget {
 class _OnlineTopTracksStrip extends StatelessWidget {
   final List<OnlineSearchResult> tracks;
   final bool isLoading;
+  final VoidCallback? onLoadMore;
+  final bool isLoadingMore;
   final bool isDark;
   final Color accentColor;
   final YoutubeService youtubeService;
@@ -4028,6 +4306,8 @@ class _OnlineTopTracksStrip extends StatelessWidget {
   const _OnlineTopTracksStrip({
     required this.tracks,
     required this.isLoading,
+    this.onLoadMore,
+    this.isLoadingMore = false,
     required this.isDark,
     required this.accentColor,
     required this.youtubeService,
@@ -4063,16 +4343,41 @@ class _OnlineTopTracksStrip extends StatelessWidget {
 
     return SizedBox(
       height: 168,
-      child: ListView.separated(
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (n) {
+          // Infinite side scroll: fetch the next genre-mix page
+          // before the strip runs out.
+          if (onLoadMore != null &&
+              !isLoadingMore &&
+              n.metrics.axis == Axis.horizontal &&
+              n.metrics.pixels > n.metrics.maxScrollExtent - 420) {
+            onLoadMore!();
+          }
+          return false;
+        },
+        child: ListView.separated(
         scrollDirection: Axis.horizontal,
             physics: const BouncingScrollPhysics(),
             cacheExtent: 420,
         padding: const EdgeInsets.symmetric(horizontal: 20),
-        itemCount: tracks.length,
+        itemCount: tracks.length + (isLoadingMore ? 1 : 0),
         separatorBuilder: (_, __) => const SizedBox(width: 12),
         itemBuilder: (context, index) {
+          if (index >= tracks.length) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _OnlineSkeletonBox(isDark: isDark, width: 118, height: 118, radius: 16),
+                const SizedBox(height: 8),
+                _OnlineSkeletonBox(isDark: isDark, width: 96, height: 11, radius: 4),
+                const SizedBox(height: 6),
+                _OnlineSkeletonBox(isDark: isDark, width: 64, height: 10, radius: 4),
+              ],
+            );
+          }
           final track = tracks[index];
           return GestureDetector(
+            behavior: HitTestBehavior.opaque,
             onTap: () async {
               final success = await OnlinePlaybackHelper.playOnlineTrack(
                 context,
@@ -4225,6 +4530,7 @@ class _OnlineTopTracksStrip extends StatelessWidget {
             ),
           );
         },
+        ),
       ),
     );
   }
@@ -4470,6 +4776,8 @@ class _OnlineMixesRow extends StatelessWidget {
   final bool isDark;
   final Color accentColor;
   final void Function(_OnlineMix) onTapMix;
+  final VoidCallback? onLoadMore;
+  final bool isLoadingMore;
 
   const _OnlineMixesRow({
     required this.mixes,
@@ -4477,43 +4785,30 @@ class _OnlineMixesRow extends StatelessWidget {
     required this.isDark,
     required this.accentColor,
     required this.onTapMix,
+    this.onLoadMore,
+    this.isLoadingMore = false,
   });
 
   @override
   Widget build(BuildContext context) {
-    // Explicit 2-per-row Column, NOT a shrinkWrap GridView: inside the
-    // outer CustomScrollView the grid viewport reserved extra height
-    // below the last row, leaving a big empty gap before Singles
-    // (user screenshot 26 Dec). Rows size exactly to their cards.
-    Widget twoPerRow(List<Widget> cards) {
-      final rows = <Widget>[];
-      for (var i = 0; i < cards.length; i += 2) {
-        if (rows.isNotEmpty) rows.add(const SizedBox(height: 12));
-        rows.add(Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(child: cards[i]),
-            const SizedBox(width: 12),
-            Expanded(
-              child: i + 1 < cards.length ? cards[i + 1] : const SizedBox.shrink(),
-            ),
-          ],
-        ));
-      }
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20),
-        child: Column(mainAxisSize: MainAxisSize.min, children: rows),
-      );
-    }
-
+    // Side-scroll strip (user 27 Dec): mixes run horizontally and
+    // more radio mixes load as the strip nears its end, instead of
+    // a fixed 2-column grid of 4.
     if (isLoading && mixes.isEmpty) {
-      return twoPerRow(List.generate(
-        4,
-        (_) => SizedBox(
-          height: 86,
-          child: _OnlineSkeletonBox(isDark: isDark, radius: 16),
+      return SizedBox(
+        height: 86,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          physics: const NeverScrollableScrollPhysics(),
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          itemCount: 3,
+          separatorBuilder: (_, __) => const SizedBox(width: 12),
+          itemBuilder: (_, __) => SizedBox(
+            width: 238,
+            child: _OnlineSkeletonBox(isDark: isDark, radius: 16),
+          ),
         ),
-      ));
+      );
     }
     if (mixes.isEmpty) {
       return Container(
@@ -4534,15 +4829,46 @@ class _OnlineMixesRow extends StatelessWidget {
         ),
       );
     }
-    return twoPerRow([
-      for (final mix in mixes)
-        _OnlineMixCard(
-          mix: mix,
-          isDark: isDark,
-          accentColor: accentColor,
-          onTap: () => onTapMix(mix),
+    return SizedBox(
+      height: 86,
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (n) {
+          if (onLoadMore != null &&
+              !isLoadingMore &&
+              n.metrics.axis == Axis.horizontal &&
+              n.metrics.pixels > n.metrics.maxScrollExtent - 320) {
+            onLoadMore!();
+          }
+          return false;
+        },
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          physics: const BouncingScrollPhysics(),
+          cacheExtent: 520,
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          itemCount: mixes.length + (isLoadingMore ? 1 : 0),
+          separatorBuilder: (_, __) => const SizedBox(width: 12),
+          itemBuilder: (context, i) {
+            if (i >= mixes.length) {
+              return SizedBox(
+                width: 238,
+                child: _OnlineSkeletonBox(isDark: isDark, radius: 16),
+              );
+            }
+            final mix = mixes[i];
+            return SizedBox(
+              width: 238,
+              child: _OnlineMixCard(
+                mix: mix,
+                isDark: isDark,
+                accentColor: accentColor,
+                onTap: () => onTapMix(mix),
+              ),
+            );
+          },
         ),
-    ]);
+      ),
+    );
   }
 }
 
@@ -4562,6 +4888,7 @@ class _OnlineMixCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Container(
         height: 86,
@@ -4783,17 +5110,7 @@ class _OnlineSinglesGrid extends StatelessWidget {
         ),
         ),
         if (isLoadingMore)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 16),
-            child: Center(
-              child: SizedBox(
-                width: 24,
-                height: 24,
-                child: CircularProgressIndicator(
-                    strokeWidth: 2.5, color: accentColor),
-              ),
-            ),
-          ),
+          SkeletonTrackRows(isDark: isDark, count: 2),
       ],
     );
   }
@@ -4815,6 +5132,7 @@ class _OnlineSingleCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Container(
         decoration: BoxDecoration(
@@ -6046,6 +6364,7 @@ class _HeroCarouselState extends State<_HeroCarousel> {
                   duration: const Duration(milliseconds: 350),
                   curve: Curves.easeOutCubic,
                   child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
                     onTap: () {
                       if (isOnline) {
                         OnlinePlaybackHelper.playOnlineTrack(
@@ -6383,6 +6702,7 @@ class _PopSongCardState extends State<_PopSongCard> {
 
     return RepaintBoundary(
       child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTapDown: (_) => setState(() => _pressed = true),
       onTapUp: (_) {
         setState(() => _pressed = false);

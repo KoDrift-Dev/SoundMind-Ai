@@ -7,6 +7,7 @@ import '../models/track.dart';
 import '../repositories/audio_repository.dart';
 import '../services/audio_player_service.dart';
 import '../widgets/premium_pill.dart';
+import '../widgets/skeleton_loading.dart';
 
 class HistoryStatsScreen extends StatefulWidget {
   final Color accentColor;
@@ -83,7 +84,7 @@ class _HistoryStatsScreenState extends State<HistoryStatsScreen> {
                 ),
                 Expanded(
                   child: _loading
-                      ? Center(child: CircularProgressIndicator(color: widget.accentColor))
+                      ? SingleChildScrollView(child: SkeletonTrackRows(isDark: Theme.of(context).brightness == Brightness.dark, count: 9))
                       : ListView(
                           physics: const BouncingScrollPhysics(),
                           padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),

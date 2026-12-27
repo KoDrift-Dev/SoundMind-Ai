@@ -672,6 +672,8 @@ class DownloadService {
 
   // ─── Format Conversion & Finalization ───
 
+  String? _lastSourceCodec;
+
   Future<int> _detectSourceAudioBitrateKbps(String tempPath) async {
     try {
       final session = await FFprobeKit.getMediaInformation(tempPath);
@@ -681,6 +683,7 @@ class DownloadService {
         for (final stream in streams) {
           final type = stream.getType();
           if (type?.toLowerCase() == 'audio') {
+            _lastSourceCodec = stream.getCodec()?.toLowerCase();
             final bitrateStr = stream.getBitrate();
             if (bitrateStr != null) {
               final bitrateBps = int.tryParse(bitrateStr);
@@ -705,6 +708,8 @@ class DownloadService {
     required String tempPath,
     required String finalPath,
     required int sourceAudioBitrateKbps,
+    String? sourceCodec,
+    bool forceReencode = false,
   }) {
     final requestedKbps =
         DownloadQualityTier.getBitrateKbps(task.qualityTier);
@@ -723,7 +728,9 @@ class DownloadService {
       // M4A:
       // If targetKbps >= sourceAudioBitrateKbps: fast stream copy, no re-encode, strips video
       // If lower bitrate than source requested (common for Low 64k): re-encode audio at target bitrate
-      if (targetKbps >= sourceAudioBitrateKbps) {
+      final canCopy = !forceReencode &&
+          (sourceCodec == null || sourceCodec == 'aac');
+      if (canCopy && targetKbps >= sourceAudioBitrateKbps) {
         return '-y -i "$tempPath" -vn -c:a copy "$finalPath"';
       } else {
         return '-y -i "$tempPath" -vn -c:a aac -b:a ${targetKbps}k "$finalPath"';
@@ -758,19 +765,41 @@ class DownloadService {
       final sourceBitrateKbps =
           await _detectSourceAudioBitrateKbps(task.tempFilePath!);
 
-      // 2. Build FFmpeg command with video-stripping and bitrate control
-      final ffmpegCommand = _buildFfmpegCommand(
-        task: task,
-        tempPath: task.tempFilePath!,
-        finalPath: task.finalFilePath!,
-        sourceAudioBitrateKbps: sourceBitrateKbps,
-      );
+      // 2. FFmpeg with fallback: primary command, then a forced
+      // re-encode (covers copy-into-wrong-container and any codec
+      // the audio variant handles differently). A downloaded song
+      // must never end as "failed" just because conversion did.
+      var ffmpegOk = false;
+      for (final forceReencode in [false, true]) {
+        final ffmpegCommand = _buildFfmpegCommand(
+          task: task,
+          tempPath: task.tempFilePath!,
+          finalPath: task.finalFilePath!,
+          sourceAudioBitrateKbps: sourceBitrateKbps,
+          sourceCodec: _lastSourceCodec,
+          forceReencode: forceReencode,
+        );
+        debugPrint('DownloadService: Executing FFmpeg: $ffmpegCommand');
+        final session = await FFmpegKit.execute(ffmpegCommand);
+        final returnCode = await session.getReturnCode();
+        if (ReturnCode.isSuccess(returnCode) &&
+            await finalFile.exists() &&
+            await finalFile.length() > 0) {
+          ffmpegOk = true;
+          break;
+        }
+        final logs = await session.getAllLogsAsString();
+        debugPrint(
+            'DownloadService: FFmpeg attempt (reencode=$forceReencode, '
+            'codec=$_lastSourceCodec) failed code=$returnCode logs=$logs');
+        if (await finalFile.exists()) {
+          try {
+            await finalFile.delete();
+          } catch (_) {}
+        }
+      }
 
-      debugPrint('DownloadService: Executing FFmpeg: $ffmpegCommand');
-      final session = await FFmpegKit.execute(ffmpegCommand);
-      final returnCode = await session.getReturnCode();
-
-      if (ReturnCode.isSuccess(returnCode)) {
+      if (ffmpegOk) {
         if (await finalFile.exists() && await finalFile.length() > 0) {
           // Success: delete intermediate temp file
           try {
@@ -790,11 +819,26 @@ class DownloadService {
           throw Exception('Output file was not created by FFmpeg.');
         }
       } else {
-        final logs = await session.getAllLogsAsString();
+        // Salvage: keep the downloaded audio itself as the final
+        // file (playable as-is) instead of deleting it and failing
+        // the whole download.
+        final ext = _lastSourceCodec == 'opus' || _lastSourceCodec == 'vorbis'
+            ? 'webm'
+            : 'm4a';
+        final salvagePath =
+            task.finalFilePath!.replaceAll(RegExp(r'\.[^.]+$'), '.$ext');
+        final salvageFile = File(salvagePath);
+        if (await salvageFile.exists()) await salvageFile.delete();
+        await tempFile.rename(salvagePath);
+        task.finalFilePath = salvagePath;
+        task.totalBytes = await salvageFile.length();
+        task.bytesDownloaded = task.totalBytes!;
+        task.status = DownloadStatus.completed;
+        task.progress = 1.0;
+        task.errorMessage = null;
         debugPrint(
-          'DownloadService: FFmpeg failed (code: $returnCode). Logs: $logs',
-        );
-        throw Exception('FFmpeg process returned error code $returnCode');
+            'DownloadService: conversion failed, kept original audio: $salvagePath');
+        DownloadNotificationService.instance.showCompleted(task);
       }
     } catch (e, stack) {
       FirebaseCrashlytics.instance.recordError(e, stack, fatal: false);

@@ -1435,7 +1435,12 @@ class DownloadsSubTabsWidgetState extends State<DownloadsSubTabsWidget>
       itemBuilder: (context, index) {
         final task = tasks[index];
 
-        return Container(
+        // Whole card tap = play (27 Dec: sirf play button lazmi
+        // nahi); the 3-dot button inside still wins its own tap.
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _playDownloadedTrack(task),
+          child: Container(
           margin: const EdgeInsets.only(bottom: 12),
           child: GlassCard(
             borderRadius: AppRadius.md,
@@ -1522,6 +1527,7 @@ class DownloadsSubTabsWidgetState extends State<DownloadsSubTabsWidget>
                 ],
               ),
             ),
+          ),
           ),
         );
       },

@@ -7,6 +7,7 @@ import '../models/playlist.dart';
 import '../models/track.dart';
 import '../repositories/audio_repository.dart';
 import '../widgets/track_artwork.dart';
+import '../widgets/skeleton_loading.dart';
 
 /// Full screen interface for managing a single custom playlist:
 /// - Rename playlist
@@ -244,7 +245,7 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
         ],
       ),
       body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
+          ? SingleChildScrollView(child: SkeletonTrackRows(isDark: isDark, count: 9))
           : _tracks.isEmpty
               ? Center(
                   child: Column(
