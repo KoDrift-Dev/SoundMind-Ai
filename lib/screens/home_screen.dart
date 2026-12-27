@@ -468,6 +468,16 @@ class _HomeScreenState extends State<HomeScreen>
   List<Track> _filteredTracks = [];
   List<Track> _displayRail = [];
 
+  /// Offline tab "Your Music" reveals the whole library page by page
+  /// as the user scrolls (user 27 Dec: "jitny b library mai ho sb
+  /// show ho scroll krty jayn show hoty jayn") — it used to stop at
+  /// 15. Paged reveal instead of building every row at once keeps
+  /// scroll smooth on large libraries; the outer feed scroller
+  /// drives it (see the ScrollNotification handler in build).
+  static const int _offlineYourMusicPageSize = 40;
+  int _offlineYourMusicVisible = _offlineYourMusicPageSize;
+  bool _offlineRevealScheduled = false;
+
   static const List<OnlineSearchResult> _defaultSeedOnlineTracks = [
     OnlineSearchResult(
       id: '5Eqb_-j3FDA',
@@ -2214,7 +2224,33 @@ class _HomeScreenState extends State<HomeScreen>
     if (_selectedCategory == category) return;
     setState(() {
       _selectedCategory = category;
+      _offlineYourMusicVisible = _offlineYourMusicPageSize;
       _updateCategoryData();
+    });
+  }
+
+  /// Reveal the next page of Offline "Your Music". Local data, so
+  /// no fetch — just grow the visible slice until the whole library
+  /// is shown. Scheduled post-frame: scroll notifications can fire
+  /// mid-layout, and a synchronous setState there is unsafe.
+  void _revealMoreOfflineYourMusic() {
+    if (_offlineRevealScheduled ||
+        _offlineYourMusicVisible >= _filteredTracks.length) {
+      return;
+    }
+    _offlineRevealScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _offlineRevealScheduled = false;
+      if (!mounted ||
+          _offlineYourMusicVisible >= _filteredTracks.length) {
+        return;
+      }
+      setState(() {
+        _offlineYourMusicVisible = math.min(
+          _offlineYourMusicVisible + _offlineYourMusicPageSize,
+          _filteredTracks.length,
+        );
+      });
     });
   }
 
@@ -2313,6 +2349,8 @@ class _HomeScreenState extends State<HomeScreen>
                             notification.metrics.extentAfter < 2600) {
                           if (_selectedTabIndex == 0) {
                             _loadMoreForYou();
+                          } else if (_selectedTabIndex == 1) {
+                            _revealMoreOfflineYourMusic();
                           } else if (_selectedTabIndex == 2) {
                             _loadMoreSingles();
                           }
@@ -2509,6 +2547,7 @@ class _HomeScreenState extends State<HomeScreen>
         accentColor: widget.accentColor,
         activeTracks: _activeTracks,
         filteredTracks: _filteredTracks,
+        yourMusicVisibleCount: _offlineYourMusicVisible,
         displayRail: _displayRail,
         groupedCollections: _groupedCollections,
         recommendations: _recommendations,
@@ -3774,6 +3813,10 @@ class _OfflineView extends StatelessWidget {
   final Color accentColor;
   final List<Track> activeTracks;
   final List<Track> filteredTracks;
+
+  /// How many "Your Music" rows are revealed so far; grows by page
+  /// as the user scrolls until every library track is shown.
+  final int yourMusicVisibleCount;
   final List<Track> displayRail;
   final Map<String, List<Track>> groupedCollections;
   final RecommendationBatch recommendations;
@@ -3788,6 +3831,7 @@ class _OfflineView extends StatelessWidget {
     required this.accentColor,
     required this.activeTracks,
     required this.filteredTracks,
+    required this.yourMusicVisibleCount,
     required this.displayRail,
     required this.groupedCollections,
     required this.recommendations,
@@ -3813,7 +3857,9 @@ class _OfflineView extends StatelessWidget {
             ? recommendations.heavyRotation
             : recommendations.dailyMix);
     final hasRealRecents = recentlyPlayed.isNotEmpty;
-    final listTracks = filteredTracks.take(15).toList();
+    // Whole library, revealed page by page on scroll — no 15 cap.
+    final listTracks =
+        filteredTracks.take(yourMusicVisibleCount).toList();
     final recordings = groupedCollections['Recordings'] ?? [];
 
     return Column(
@@ -3888,7 +3934,7 @@ class _OfflineView extends StatelessWidget {
             actionIcon: Icons.shuffle_rounded,
             onAction: () => _playSectionItems(
               context,
-              listTracks.map((t) => _HomeFeedItem.local(t)).toList(),
+              filteredTracks.map((t) => _HomeFeedItem.local(t)).toList(),
               shuffle: true,
               accentColor: accentColor,
               youtubeService: YoutubeService.instance,
@@ -3898,6 +3944,9 @@ class _OfflineView extends StatelessWidget {
           const SizedBox(height: 14),
           _MusicListSection(
             tracks: listTracks,
+            // Queue is the whole library even if only the first
+            // pages are revealed on screen so far.
+            localTracks: filteredTracks,
             accentColor: accentColor,
             onPlaySelected: onPlaySelected,
           ),
