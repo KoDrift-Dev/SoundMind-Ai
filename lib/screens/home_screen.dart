@@ -443,6 +443,7 @@ class _HomeScreenState extends State<HomeScreen>
   /// tabs so it never dims the first section header at rest (user
   /// 26 Dec: For You header half under topbar). Notifier, no rebuilds.
   final ValueNotifier<double> _feedTopFade = ValueNotifier<double>(0);
+  final ScrollController _homeScrollController = ScrollController();
   // _selectedTabIndex: 0 = For You, 1 = Offline, 2 = Online
   String _selectedCategory = AppStrings.allCategory;
   List<String> _dynamicCategories = [AppStrings.allCategory];
@@ -576,6 +577,8 @@ class _HomeScreenState extends State<HomeScreen>
   DateTime? _lastLoadMoreForYouAt;
   DateTime? _lastLoadMoreSinglesAt;
   int _moreForYouQueryIndex = 0;
+  int _moreForYouEmptyStreak = 0;
+  bool _moreForYouRetryScheduled = false;
   int _feedGeneration = 0;
   bool _isLoadingFeed = true;
   int _feedQueryRotation = 0;
@@ -778,6 +781,7 @@ class _HomeScreenState extends State<HomeScreen>
     AudioRepository.instance.removeListener(_onRepositoryUpdated);
     _feedScrolling.dispose();
     _feedTopFade.dispose();
+    _homeScrollController.dispose();
     _youtubeService.dispose();
     super.dispose();
   }
@@ -1010,6 +1014,14 @@ class _HomeScreenState extends State<HomeScreen>
         _topGenrePool = topPool.take(24).toList();
         _topGenreLabel = _topGenrePool.isEmpty ? null : topGenre;
       });
+      // Sab load: populate the More For You tail right away instead
+      // of waiting for the user to scroll to the very bottom first
+      // (27 Dec: "last par More For You par bhi sab load ho jayn").
+      // Serial search slot keeps this paced; scroll then keeps
+      // appending page after page, infinite.
+      if (mounted && generation == _feedGeneration) {
+        unawaited(_loadMoreForYou());
+      }
     } catch (e, st) {
       debugPrint('HomeScreen: _loadOnlineFeedPool error: $e\n$st');
     } finally {
@@ -1031,10 +1043,17 @@ class _HomeScreenState extends State<HomeScreen>
     if (_lastLoadMoreForYouAt != null &&
         now.difference(_lastLoadMoreForYouAt!) <
             const Duration(milliseconds: 1500)) {
+      // Do not drop the request: at the bottom no further scroll
+      // events fire, so a dropped load stalled the tail forever.
+      // Retry once the pacing window passes if still near bottom.
+      final wait = const Duration(milliseconds: 1500) -
+          now.difference(_lastLoadMoreForYouAt!);
+      _scheduleMoreForYouRetry(wait);
       return;
     }
     _lastLoadMoreForYouAt = now;
     if (mounted) setState(() => _isLoadingMoreForYou = true);
+    var addedAny = false;
     try {
       final taste = TasteProfileService.instance;
       await taste.ensureLoaded();
@@ -1065,8 +1084,14 @@ class _HomeScreenState extends State<HomeScreen>
               priority: true),
           'MoreForYou "$genre" "$query"',
         );
-        final results =
+        var results =
             TasteProfileService.filterForGenre(rawResults, genre);
+        // Same starvation guard as the top feed: a strict marker
+        // filter must never empty the tail when the genre-scoped
+        // query itself returned songs.
+        if (results.isEmpty && rawResults.isNotEmpty) {
+          results = rawResults;
+        }
         if (!mounted) return;
         final existing = {
           ..._moreForYouPool.map((t) => t.id),
@@ -1087,6 +1112,8 @@ class _HomeScreenState extends State<HomeScreen>
           ],
         );
         if (fresh.isNotEmpty) {
+          addedAny = true;
+          _moreForYouEmptyStreak = 0;
           setState(() => _moreForYouPool = [..._moreForYouPool, ...fresh]);
           break;
         }
@@ -1095,6 +1122,39 @@ class _HomeScreenState extends State<HomeScreen>
     } catch (_) {
     } finally {
       if (mounted) setState(() => _isLoadingMoreForYou = false);
+      if (!addedAny) _moreForYouEmptyStreak++;
+      // Infinite tail: if the user is still near the bottom after
+      // this page (or the page came back duplicates/empty), chain
+      // the next paced page automatically — no extra scroll needed
+      // and the list never just ends. Empty pages back off so a
+      // dead network is not hammered.
+      if (mounted && _selectedTabIndex == 0) {
+        final delay = addedAny
+            ? const Duration(milliseconds: 1600)
+            : Duration(seconds: (4 + _moreForYouEmptyStreak * 3).clamp(4, 20));
+        _scheduleMoreForYouRetry(delay);
+      }
+    }
+  }
+
+  /// Loads the next More For You page when the feed is near its
+  /// bottom. Called from scroll notifications and from the chained
+  /// retry above, so reaching the end always keeps loading.
+  void _scheduleMoreForYouRetry(Duration delay) {
+    if (_moreForYouRetryScheduled) return;
+    _moreForYouRetryScheduled = true;
+    Future.delayed(delay, () {
+      _moreForYouRetryScheduled = false;
+      _maybeLoadMoreForYou();
+    });
+  }
+
+  void _maybeLoadMoreForYou() {
+    if (!mounted || _selectedTabIndex != 0 || _isLoadingMoreForYou) return;
+    if (!_homeScrollController.hasClients) return;
+    final position = _homeScrollController.position;
+    if (position.extentAfter < 2600) {
+      _loadMoreForYou();
     }
   }
 
@@ -2227,7 +2287,7 @@ class _HomeScreenState extends State<HomeScreen>
                           }
                         }
                         if (notification.depth == 0 &&
-                            notification.metrics.extentAfter < 1400) {
+                            notification.metrics.extentAfter < 2600) {
                           if (_selectedTabIndex == 0) {
                             _loadMoreForYou();
                           } else if (_selectedTabIndex == 2) {
@@ -2237,6 +2297,7 @@ class _HomeScreenState extends State<HomeScreen>
                         return false;
                       },
                       child: CustomScrollView(
+                        controller: _homeScrollController,
                         cacheExtent: 1200,
                         physics: const AlwaysScrollableScrollPhysics(
                             parent: BouncingScrollPhysics()),
@@ -3406,7 +3467,7 @@ class _HomeBody extends StatelessWidget {
     final topGenreItems = topGenreLabel == null
         ? const <_HomeFeedItem>[]
         : onlineSection(topGenrePool, 15);
-    final moreForYouItems = onlineSection(moreForYouPool, 400);
+    final moreForYouItems = onlineSection(moreForYouPool, 2000);
 
     // Recordings
     final recordings = groupedCollections['Recordings'] ?? [];
@@ -3631,6 +3692,21 @@ class _HomeBody extends StatelessWidget {
           const SizedBox(height: 32),
         ],
 
+        // ── 5. Recordings — moved exact after Your Music ──
+        if (recordings.isNotEmpty) ...[
+          _SectionLabel(
+            label: 'Recordings',
+            icon: Icons.mic_rounded,
+            accentColor: accentColor,
+          ),
+          const SizedBox(height: 14),
+          _RecordingsCard(
+            tracks: recordings,
+            accentColor: accentColor,
+            onPlaySelected: onPlaySelected,
+          ),
+          const SizedBox(height: 32),
+        ],
         // Infinite tail — grows as the user scrolls (see _loadMoreForYou).
         if (moreForYouItems.isNotEmpty || isLoadingMoreForYou) ...[
           _SectionLabel(
@@ -3664,21 +3740,6 @@ class _HomeBody extends StatelessWidget {
           const SizedBox(height: 32),
         ],
 
-        // ── 5. Recordings — moved exact after Your Music ──
-        if (recordings.isNotEmpty) ...[
-          _SectionLabel(
-            label: 'Recordings',
-            icon: Icons.mic_rounded,
-            accentColor: accentColor,
-          ),
-          const SizedBox(height: 14),
-          _RecordingsCard(
-            tracks: recordings,
-            accentColor: accentColor,
-            onPlaySelected: onPlaySelected,
-          ),
-          const SizedBox(height: 32),
-        ],
       ],
     );
   }

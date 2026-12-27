@@ -840,15 +840,21 @@ class AudioPlayerService extends ChangeNotifier {
       }
     }
     _autoNextDeferTimer?.cancel();
-    _autoNextDeferTimer = Timer(const Duration(seconds: 20), () {
+    // Fill the queue almost immediately (was 20s: user opened the
+    // queue after one song and it was empty, 27 Dec). 3s lets the
+    // seed stream settle first; searches stay serial/paced.
+    _autoNextDeferTimer = Timer(const Duration(seconds: 3), () {
       _checkAndReplenishAutoNext();
     });
     // Watchdog: even if a track-change check is missed or a
     // replenish found nothing, keep topping the queue up.
     _autoNextWatchdog?.cancel();
     _autoNextWatchdog =
-        Timer.periodic(const Duration(seconds: 30), (_) {
-      if (_isAutoNextEnabled && player.playing) {
+        Timer.periodic(const Duration(seconds: 15), (_) {
+      // Not gated on player.playing: a song that ended on an empty
+      // queue is not "playing", and the old gate meant the watchdog
+      // never recovered it.
+      if (_isAutoNextEnabled) {
         _checkAndReplenishAutoNext();
       }
     });
@@ -868,7 +874,14 @@ class AudioPlayerService extends ChangeNotifier {
   }
 
   void _checkAndReplenishAutoNext() {
-    if (!_isAutoNextEnabled || _isReplenishingAutoNext) return;
+    if (!_isAutoNextEnabled) return;
+    if (_isReplenishingAutoNext) {
+      _autoNextDeferTimer?.cancel();
+      _autoNextDeferTimer = Timer(const Duration(seconds: 5), () {
+        _checkAndReplenishAutoNext();
+      });
+      return;
+    }
     final curIdx = player.currentIndex ?? 0;
     final remaining = (currentPlaylist.length - 1) - curIdx;
     if (remaining >= _autoNextBufferTarget) return;
@@ -911,6 +924,14 @@ class AudioPlayerService extends ChangeNotifier {
 
       debugPrint('AudioPlayerService: Fetching auto-next recommendations for "$seedTitle" ($seedId)...');
       await _ensurePlayedHistoryLoaded();
+      // Prune session-queued IDs down to what is actually in the
+      // queue now: the set only ever grew, so after a while every
+      // related candidate was "already queued" and the queue
+      // starved empty. Played songs stay excluded via played
+      // history (recent 50, any channel).
+      _queuedOnlineIds.retainWhere((id) =>
+          id == seedId ||
+          currentPlaylist.any((t) => t.onlineId == id));
       var candidates = await YoutubeService.instance.getRelatedOrAutoNextTracks(
         seedId,
         seedTitle,
@@ -967,10 +988,14 @@ class AudioPlayerService extends ChangeNotifier {
             targetGenre: genre,
           );
           final seen = candidates.map((c) => c.id).toSet();
+          var genreResults =
+              TasteProfileService.filterForGenre(results, genre);
+          if (genreResults.isEmpty && results.isNotEmpty) {
+            genreResults = results;
+          }
           candidates = [
             ...candidates,
-            ...TasteProfileService.filterForGenre(results, genre)
-                .where((r) => !seen.contains(r.id)),
+            ...genreResults.where((r) => !seen.contains(r.id)),
           ];
         } catch (_) {}
       }
@@ -995,10 +1020,14 @@ class AudioPlayerService extends ChangeNotifier {
       // Mix artists: never queue a run of the same singer. Avoid the
       // seed/current singer and whoever is already last in the queue
       // when the candidate pool offers alternatives.
+      final remainingNow =
+          (currentPlaylist.length - 1) - (player.currentIndex ?? 0);
       final toQueue = pickDiverseArtists(
         unqueuedCandidates,
         artistOf: (c) => c.artist,
-        count: 5,
+        // Fill the whole buffer plus spares for resolve failures
+        // (was fixed 5 < buffer 6, so queue sat below target).
+        count: (_autoNextBufferTarget - remainingNow + 2).clamp(5, 8),
         avoidArtists: {
           seedArtist,
           if (currentTrack != null) currentTrack!.artist,
@@ -1026,9 +1055,10 @@ class AudioPlayerService extends ChangeNotifier {
           isMusic: true,
           isResolving: true,
         );
-        _queuedOnlineIds.add(candidate.id);
-        placeholders.add(track);
-        await addToQueue(track, dedupeSameSong: true);
+        if (await addToQueue(track, dedupeSameSong: true)) {
+          _queuedOnlineIds.add(candidate.id);
+          placeholders.add(track);
+        }
       }
       debugPrint('AudioPlayerService: auto-next queue visible (${placeholders.length} tracks), resolving streams paced...');
       for (final track in placeholders) {
@@ -1073,7 +1103,9 @@ class AudioPlayerService extends ChangeNotifier {
         final remaining = (currentPlaylist.length - 1) - curIdx;
         if (remaining < _autoNextBufferTarget) {
           _autoNextDeferTimer?.cancel();
-          _autoNextDeferTimer = Timer(const Duration(seconds: 25), () {
+          _autoNextDeferTimer = Timer(
+              Duration(seconds: remaining <= 0 ? 5 : (remaining <= 2 ? 10 : 25)),
+              () {
             _checkAndReplenishAutoNext();
           });
         }
@@ -1084,16 +1116,17 @@ class AudioPlayerService extends ChangeNotifier {
   Future<void> _handleAutoNextAtEnd() async {
     if (!_isAutoNextEnabled) return;
     if (_isReplenishingAutoNext) {
-      for (int i = 0; i < 15; i++) {
+      for (int i = 0; i < 50; i++) {
         await Future.delayed(const Duration(milliseconds: 200));
-        if (!_isReplenishingAutoNext) break;
+        if (!_isReplenishingAutoNext || player.hasNext) break;
       }
-    } else {
-      // Non-stop: keep trying fresh sources/pages until a next
-      // song exists (bounded, calm — each attempt is serial).
-      for (var i = 0; i < 3 && !player.hasNext; i++) {
-        await _replenishAutoNextQueue();
-      }
+    }
+    // Non-stop: keep trying fresh sources/pages until a next song
+    // exists (bounded, calm — each attempt is serial). This used
+    // to be else-only: a song ending mid-replenish waited 3s, found
+    // no next, and playback just stopped on an empty queue.
+    for (var i = 0; i < 3 && !player.hasNext; i++) {
+      await _replenishAutoNextQueue();
     }
 
     if (player.hasNext) {
