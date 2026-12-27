@@ -54,43 +54,50 @@ once. After that, updates install normally.
 - Play Store wants an App Bundle: `flutter build appbundle --release`.
   Google then generates the smallest APK per phone automatically.
 
-## APK size (was ~45 MB)
+## APK size (was ~45 MB, ballooned to 70.8 MB, fixed)
 
-Which file you look at matters more than any optimization:
+Root cause of the 27 Dec 2026 regression (split arm64 45 -> 70.8 MB,
+armeabi-v7a 105 MB): the size-optimization change flipped
+`packaging.jniLibs.useLegacyPackaging` from `true` to `false` believing
+that compressed the native libraries. It does the opposite: `false`
+stores `.so` files UNCOMPRESSED and page-aligned inside the APK
+(smaller installed size, much bigger APK file), and FFmpeg's native
+libs are the bulk of this app. It is back to `true`, which stores them
+compressed in the APK and extracts on install. Do not flip it again.
 
-| Build | File | Approx size |
-|---|---|---|
-| `--split-per-abi` | `app-arm64-v8a-release.apk` | ~40 MB (send this one) |
-| `--split-per-abi` | `app-armeabi-v7a-release.apk` | ~38 MB (old 32-bit phones) |
-| universal (no split flag) | `app-release.apk` | ~70 MB (both ABIs inside) |
+Also switched FFmpeg from `ffmpeg_kit_flutter_new` (full-gpl: every
+codec incl. x264/x265 video) to `ffmpeg_kit_flutter_new_audio`
+(audio variant, includes `libmp3lame`). The app only runs FFmpeg for
+download conversion: `-vn` strip, MP3 via libmp3lame, WAV pcm, M4A
+copy/aac, plus ffprobe on local files - all covered by the audio
+variant. After updating, device-test one MP3 download to confirm.
 
-The universal APK is bigger because the native libraries (FFmpeg +
-Flutter engine, the largest part of the app) are packaged twice, once
-per ABI. A ~70 MB `app-release.apk` after optimization is therefore
-not a regression vs the old ~45 MB split APK - compare split-to-split.
-Also delete old APKs in `build/app/outputs/flutter-apk/` before
-checking sizes; stale files from earlier builds sit next to new ones.
+Build for distribution:
 
-Already enabled: R8 minify + resource shrinking. Added in this change:
+```
+flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64
+```
+
+Send `app-arm64-v8a-release.apk`. Delete old APKs in
+`build/app/outputs/flutter-apk/` first so stale files do not confuse
+the size check (the old x86_64 file there predates the regression).
+
+Already enabled: R8 minify + resource shrinking. Also in place:
 
 - Universal release builds only package `armeabi-v7a` + `arm64-v8a`
   native libs (x86_64 emulator libs dropped). With `--split-per-abi`
-  the `ndk.abiFilters` are skipped automatically — AGP rejects them
-  alongside ABI splits — and each split APK is single-ABI anyway; add
-  `--target-platform android-arm,android-arm64` so no x86_64 split is
-  produced at all.
-- Native libs are compressed in the APK (`useLegacyPackaging = false`,
-  `extractNativeLibs=false`) instead of stored uncompressed.
+  the `ndk.abiFilters` are skipped automatically - AGP rejects them
+  alongside ABI splits - and each split APK is single-ABI anyway.
+- Native libs compressed in the APK (`useLegacyPackaging = true`).
 - Library resources limited to English (`resourceConfigurations = ["en"]`).
 - Assets listed file-by-file so unused files (e.g. `assets/fonts/c.otf`)
-  are not bundled.
+  are not bundled; 3 large fallback GIFs removed (~4.7 MB).
 
 Biggest remaining chunks, if more shrinking is ever needed:
 
-- `ffmpeg_kit_flutter_new` native libraries (download MP3/WAV conversion)
-  — the single largest part of the APK. A smaller FFmpeg variant exists
-  but must be device-tested for MP3 (`libmp3lame`) conversion before
-  switching; do not swap blindly.
+- FFmpeg native libraries remain the largest part of the APK even in
+  the audio variant. Removing FFmpeg entirely (native MediaCodec
+  conversion) would shrink it most, but is a bigger change.
 - `assets/gif/` is ~1.9 MB after removing child/dj/fan GIFs
   (640x640 GIFs shown in ~170-220dp cards). Resizing the remaining
   two to 480px would save a bit more with no visible difference.

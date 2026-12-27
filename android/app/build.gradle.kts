@@ -56,7 +56,13 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = false
+            // MUST stay true for a small APK file: legacy packaging stores
+            // native .so libraries COMPRESSED inside the APK (extracted on
+            // install). Setting this false stores them uncompressed and
+            // page-aligned, which ballooned the split arm64 APK from
+            // ~45 MB to 70.8 MB (armeabi-v7a to 105 MB) on 27 Dec 2026 -
+            // FFmpeg's native libs are the bulk of the app.
+            useLegacyPackaging = true
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -82,11 +88,9 @@ android {
             val splitPerAbi = findProperty("split-per-abi")?.toString()?.toBoolean() ?: false
             if (!splitPerAbi) {
                 // Universal APK: native libs (FFmpeg + Flutter engine) are
-                // packaged for BOTH arm ABIs, so this file is ~70 MB. That is
-                // NOT a size regression vs the ~45 MB split arm64 APK - it is
-                // a different file. For distribution always build
+                // packaged for BOTH arm ABIs. For distribution always build
                 // --split-per-abi and send app-arm64-v8a-release.apk.
-                println("NOTE: universal release APK (armeabi-v7a + arm64-v8a) will be ~70 MB. For the small APK build with: flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64  and send app-arm64-v8a-release.apk")
+                println("NOTE: universal release APK contains both armeabi-v7a + arm64-v8a native libs and is much larger than a split APK. For the small APK build with: flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64  and send app-arm64-v8a-release.apk")
                 ndk {
                     abiFilters += listOf("armeabi-v7a", "arm64-v8a")
                 }
