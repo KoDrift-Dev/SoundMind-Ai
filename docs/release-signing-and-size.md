@@ -34,7 +34,7 @@ disappears once the app is published on the Play Store.
 4. Build the signed APK:
 
    ```
-   flutter build apk --release --split-per-abi
+   flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64
    ```
 
    Send users `app-arm64-v8a-release.apk` (almost every modern phone).
@@ -58,8 +58,12 @@ once. After that, updates install normally.
 
 Already enabled: R8 minify + resource shrinking. Added in this change:
 
-- Release builds only package `armeabi-v7a` + `arm64-v8a` native libs
-  (x86_64 emulator libs dropped from release APKs).
+- Universal release builds only package `armeabi-v7a` + `arm64-v8a`
+  native libs (x86_64 emulator libs dropped). With `--split-per-abi`
+  the `ndk.abiFilters` are skipped automatically — AGP rejects them
+  alongside ABI splits — and each split APK is single-ABI anyway; add
+  `--target-platform android-arm,android-arm64` so no x86_64 split is
+  produced at all.
 - Native libs are compressed in the APK (`useLegacyPackaging = false`,
   `extractNativeLibs=false`) instead of stored uncompressed.
 - Library resources limited to English (`resourceConfigurations = ["en"]`).

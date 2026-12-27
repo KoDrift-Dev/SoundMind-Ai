@@ -73,8 +73,17 @@ android {
             }
             // Release APKs only need real-phone ABIs; x86_64 is emulator-only
             // and adds several MB of native libraries to a universal APK.
-            ndk {
-                abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+            // BUT ndk.abiFilters cannot coexist with the ABI splits that
+            // `flutter build apk --split-per-abi` configures (AGP fails with
+            // "Conflicting configuration ... in ndk abiFilters cannot be
+            // present when splits abi filters are set"). So only apply the
+            // filters to non-split (universal) builds; split builds already
+            // produce one small APK per ABI.
+            val splitPerAbi = findProperty("split-per-abi")?.toString()?.toBoolean() ?: false
+            if (!splitPerAbi) {
+                ndk {
+                    abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+                }
             }
             isMinifyEnabled = true
             isShrinkResources = true
