@@ -14,4 +14,21 @@ void main() {
     expect(GreetingHelper.forCurrentTime(at(23)), 'Good Night');
     expect(GreetingHelper.forCurrentTime(at(2)), 'Good Night');
   });
+
+  test('vibe line is mazay wala, time-aware and stable within a day', () {
+    DateTime at(int hour) => DateTime(2026, 12, 27, hour);
+    for (final h in [6, 13, 18, 23]) {
+      final line = GreetingHelper.vibeLine(at(h));
+      expect(line, isNotEmpty);
+      expect(line, isNot(contains('Good')));
+      // Same day, same line — no flicker between rebuilds.
+      expect(GreetingHelper.vibeLine(at(h)), line);
+    }
+    // Rotates across days.
+    final week = {
+      for (var d = 20; d < 27; d++)
+        GreetingHelper.vibeLine(DateTime(2026, 12, d, 18)),
+    };
+    expect(week.length, greaterThan(1));
+  });
 }

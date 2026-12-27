@@ -5661,7 +5661,7 @@ class _HomeHeader extends StatelessWidget {
               listenable: UserPreferencesService.instance,
               builder: (context, _) {
                 final userName = UserPreferencesService.instance.userName;
-                final greeting = GreetingHelper.forCurrentTime();
+                final greeting = GreetingHelper.vibeLine();
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
