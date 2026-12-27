@@ -64,10 +64,17 @@ flutter_native_splash:
 flutter:
   uses-material-design: true
   assets:
-    - assets/fonts/
-    - assets/icon/
-    - assets/bg/
-    - assets/gif/
+    # Explicit files only: folder entries would also bundle unused files
+    # (e.g. assets/fonts/c.otf) into the APK.
+    - assets/icon/dark-icon.png
+    - assets/icon/light-icon.png
+    - assets/bg/dark-bg.png
+    - assets/bg/light-bg.png
+    - assets/gif/child.gif
+    - assets/gif/dj.gif
+    - assets/gif/fan.gif
+    - assets/gif/headphones.gif
+    - assets/gif/pianist.gif
   fonts:
     - family: Avoiste
       fonts:

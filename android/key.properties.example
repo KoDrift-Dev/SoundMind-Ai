@@ -1,0 +1,9 @@
+# Copy this file to android/key.properties and fill in YOUR values.
+# key.properties is gitignored - never commit it or the .jks file.
+storePassword=your-keystore-password
+keyPassword=your-key-password
+keyAlias=soundmind
+# Absolute path to the keystore, forward slashes even on Windows.
+# Keep the .jks OUTSIDE the repo folder and back it up somewhere safe:
+# if you lose it, you can never update the app on users' phones again.
+storeFile=C:/Users/YourName/soundmind-release.jks

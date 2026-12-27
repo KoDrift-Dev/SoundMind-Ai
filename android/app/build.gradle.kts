@@ -1,3 +1,17 @@
+import java.io.FileInputStream
+import java.util.Properties
+
+// Release signing: reads android/key.properties when present (never committed,
+// see docs/release-signing-and-size.md). Without it, release builds fall back
+// to the debug key so `flutter run --release` keeps working locally — but a
+// debug-signed APK is what triggers "unsafe app" warnings on other phones.
+val keystorePropertiesFile = rootProject.file("key.properties")
+val keystoreProperties = Properties()
+val hasReleaseKeystore = keystorePropertiesFile.exists()
+if (hasReleaseKeystore) {
+    keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+}
+
 plugins {
     id("com.android.application")
     // Add the Google services Gradle plugin
@@ -25,11 +39,24 @@ android {
         targetSdk = 35
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // App UI is English-only; dropping library locale resources shrinks the APK.
+        resourceConfigurations += listOf("en")
+    }
+
+    signingConfigs {
+        create("release") {
+            if (hasReleaseKeystore) {
+                keyAlias = keystoreProperties["keyAlias"] as String
+                keyPassword = keystoreProperties["keyPassword"] as String
+                storeFile = file(keystoreProperties["storeFile"] as String)
+                storePassword = keystoreProperties["storePassword"] as String
+            }
+        }
     }
 
     packaging {
         jniLibs {
-            useLegacyPackaging = true
+            useLegacyPackaging = false
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -38,9 +65,17 @@ android {
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                println("WARNING: android/key.properties not found - release APK will be DEBUG-signed (unsafe-app warnings). See docs/release-signing-and-size.md")
+                signingConfigs.getByName("debug")
+            }
+            // Release APKs only need real-phone ABIs; x86_64 is emulator-only
+            // and adds several MB of native libraries to a universal APK.
+            ndk {
+                abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
