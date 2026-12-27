@@ -24,6 +24,10 @@ class UserPreferencesService extends ChangeNotifier {
   static const String _keyStreamingQuality = 'sm_streaming_quality';
   static const String _keySponsorBlock = 'sm_sponsorblock_enabled';
   static const String _keySkipSilence = 'sm_skip_silence_enabled';
+  // One-time migration: SponsorBlock used to default ON and cut into the
+  // music itself, so existing installs are switched OFF once (below).
+  static const String _keySponsorSilenceOffMigrated =
+      'sm_sponsor_silence_default_off_v1';
 
   SharedPreferences? _prefs;
 
@@ -38,7 +42,9 @@ class UserPreferencesService extends ChangeNotifier {
   String _defaultDownloadQuality = 'high'; // 'high' | 'medium' | 'low'
   String _defaultDownloadFormat = 'm4a'; // 'm4a' | 'mp3' | 'wav'
   String _streamingQuality = 'auto'; // 'auto' | 'high' | 'medium' | 'low'
-  bool _sponsorBlockEnabled = true;
+  // Both default OFF: they can cut into the music itself. The user can
+  // turn them on manually in Settings if wanted.
+  bool _sponsorBlockEnabled = false;
   bool _skipSilenceEnabled = false;
   bool _isInitialized = false;
 
@@ -120,8 +126,18 @@ class UserPreferencesService extends ChangeNotifier {
       _avatarValue = _prefs?.getString(_keyAvatarValue) ?? 'headphones';
       _streamingQuality = _prefs?.getString(_keyStreamingQuality) ?? 'auto';
       InnertubePlayer.streamingQuality = _streamingQuality;
-      _sponsorBlockEnabled = _prefs?.getBool(_keySponsorBlock) ?? true;
+      _sponsorBlockEnabled = _prefs?.getBool(_keySponsorBlock) ?? false;
       _skipSilenceEnabled = _prefs?.getBool(_keySkipSilence) ?? false;
+      // One-time: force both OFF on existing installs too (SponsorBlock
+      // was auto-enabled before and cut the music). After this, whatever
+      // the user sets manually in Settings is respected.
+      if (!(_prefs?.getBool(_keySponsorSilenceOffMigrated) ?? false)) {
+        _sponsorBlockEnabled = false;
+        _skipSilenceEnabled = false;
+        await _prefs?.setBool(_keySponsorBlock, false);
+        await _prefs?.setBool(_keySkipSilence, false);
+        await _prefs?.setBool(_keySponsorSilenceOffMigrated, true);
+      }
       _isInitialized = true;
       notifyListeners();
     } catch (e) {
