@@ -1125,13 +1125,52 @@ class AudioPlayerService extends ChangeNotifier {
     }
   }
 
+  /// True only for the friendly cool-period wording. The break UI must
+  /// show ONLY while a real stream failure's cooldown is still running;
+  /// once it expires the wording is stale and must never linger (e.g.
+  /// last night's break still showing next morning on app open).
+  static bool isCoolPeriodError(String? error) =>
+      error?.contains('short break') ?? false;
+
+  /// Clears expired cool-period ("Taking a break") errors from the
+  /// queue. No-op while a cooldown is genuinely still running, unless
+  /// [force] (fresh app session / restored queue: no stream was even
+  /// attempted, so no break may show). Returns true if anything changed.
+  bool clearStaleCoolPeriodErrors({bool force = false}) {
+    if (!force && YoutubeService.instance.botCooldownRemaining != null) {
+      return false;
+    }
+    var changed = false;
+    for (final track in currentPlaylist) {
+      if (isCoolPeriodError(track.resolutionError)) {
+        track.resolutionError = null;
+        changed = true;
+      }
+    }
+    if (changed) {
+      _coolPeriodRetryTimer?.cancel();
+      _coolPeriodRetryTimer = null;
+      _coolPeriodAutoRetries = 0;
+      _coolPeriodRetryTrackId = null;
+      notifyListeners();
+    }
+    return changed;
+  }
+
   /// Marks the current pending online track as failed to resolve so the UI can show an error.
   void markPendingTrackFailed(String error) {
     final idx = _resolvingTrackIndex ?? 0;
     if (idx >= 0 && idx < currentPlaylist.length) {
       final track = currentPlaylist[idx];
       track.isResolving = false;
-      track.resolutionError = error;
+      // A break message is only valid while its cooldown is actually
+      // running. If it already expired, store nothing: showing
+      // "Taking a break" with no active break is the stale bug.
+      track.resolutionError =
+          (isCoolPeriodError(error) &&
+                  YoutubeService.instance.botCooldownRemaining == null)
+              ? null
+              : error;
       notifyListeners();
       _scheduleCoolPeriodRetry(track);
     }
@@ -1144,23 +1183,44 @@ class AudioPlayerService extends ChangeNotifier {
   /// whatever the user started playing meanwhile (e.g. offline songs).
   void _scheduleCoolPeriodRetry(Track track) {
     final remaining = YoutubeService.instance.botCooldownRemaining;
-    if (remaining == null || track.onlineId == null) return;
+    if (remaining == null) {
+      // No active cooldown: any break wording on the queue is stale.
+      clearStaleCoolPeriodErrors();
+      return;
+    }
     if (_coolPeriodRetryTrackId != track.onlineId) {
       _coolPeriodRetryTrackId = track.onlineId;
       _coolPeriodAutoRetries = 0;
     }
-    if (_coolPeriodAutoRetries >= 3) return;
+    // Even when auto-retries are exhausted (or the track has no online
+    // id) the expiry timer must still run, otherwise the break message
+    // stays on the track forever after the cooldown ends.
+    final canRetry = track.onlineId != null && _coolPeriodAutoRetries < 3;
     _coolPeriodRetryTimer?.cancel();
     debugPrint('AudioPlayerService: cool period ${remaining.inSeconds}s, '
-        'auto-retry scheduled for ${track.onlineId}');
+        '${canRetry ? 'auto-retry' : 'expiry-clear'} scheduled for '
+        '${track.onlineId}');
     _coolPeriodRetryTimer =
         Timer(remaining + const Duration(seconds: 5), () async {
+      // Cooldown got extended by a newer flag: wait for the new expiry.
+      if (YoutubeService.instance.botCooldownRemaining != null) {
+        _scheduleCoolPeriodRetry(track);
+        return;
+      }
       final idx = currentPlaylist.indexOf(track);
-      if (idx < 0 || player.playing) return;
-      // User moved on to something else; don't interrupt it.
+      if (!canRetry || idx < 0 || player.playing) {
+        // Break is over and we are not retrying (retries done, track
+        // gone, or user is playing something else): clear the stale
+        // break wording instead of leaving it on screen.
+        clearStaleCoolPeriodErrors();
+        return;
+      }
+      // User moved on to something else; don't interrupt it, and don't
+      // leave last night's break wording on the abandoned track.
       if (_resolvingTrackIndex != idx &&
           player.currentIndex != null &&
           player.currentIndex != idx) {
+        clearStaleCoolPeriodErrors();
         return;
       }
       _coolPeriodAutoRetries++;
@@ -1247,6 +1307,12 @@ class AudioPlayerService extends ChangeNotifier {
         final safeTracks = saved.tracks.where((t) => t.isMusic).toList();
         if (safeTracks.isEmpty) return;
 
+        // Fresh session: nothing has been streamed yet, so any
+        // resolution state is stale by definition and must not show.
+        for (final t in safeTracks) {
+          t.isResolving = false;
+          t.resolutionError = null;
+        }
         currentPlaylist = List.from(safeTracks);
         final safeIndex = saved.currentIndex.clamp(0, currentPlaylist.length - 1);
         final audioSources = currentPlaylist.map(_createAudioSource).toList();

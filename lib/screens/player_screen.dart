@@ -20,6 +20,7 @@ import '../core/helpers/accent_color_helper.dart';
 import '../models/track.dart';
 import '../services/audio_player_service.dart';
 import '../services/download/online_download_helper.dart';
+import '../services/youtube_service.dart';
 import '../widgets/equalizer_sheet.dart';
 import '../widgets/lyrics_sheet.dart';
 import '../widgets/track_artwork.dart';
@@ -27,6 +28,18 @@ import '../widgets/premium_pill.dart';
 import '../utils/duration_formatter.dart';
 import 'car_mode_screen.dart';
 import 'main_navigation.dart';
+
+/// Break wording is visible ONLY while a real stream failure's
+/// cooldown is still running. An expired break (e.g. last night's,
+/// seen next morning before playing anything) must not show at all.
+String? _visibleResolutionError(String? error) {
+  if (error == null) return null;
+  if (AudioPlayerService.isCoolPeriodError(error) &&
+      YoutubeService.instance.botCooldownRemaining == null) {
+    return null;
+  }
+  return error;
+}
 
 class PlayerScreen extends StatefulWidget {
   const PlayerScreen({super.key});
@@ -1942,10 +1955,10 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                                         positionText: _currentTrack.isResolving ? '--:--' : positionText,
                                         durationText: _currentTrack.isResolving
                                             ? (total.inMilliseconds > 0 ? totalText : 'Loading stream...')
-                                            : (_currentTrack.resolutionError != null ? (_currentTrack.resolutionError!.contains('short break') ? 'Taking a break' : 'Stream error') : endTimeText),
+                                            : (_visibleResolutionError(_currentTrack.resolutionError) != null ? (_visibleResolutionError(_currentTrack.resolutionError)!.contains('short break') ? 'Taking a break' : 'Stream error') : endTimeText),
                                         trackDurationText: trackDurationText,
                                         isResolving: _currentTrack.isResolving,
-                                        resolutionError: _currentTrack.resolutionError,
+                                        resolutionError: _visibleResolutionError(_currentTrack.resolutionError),
                                         title: _currentTrack.title == '<unknown>' ? 'Unknown Title' : _currentTrack.title,
                                         artist: _currentTrack.artist == '<unknown>' ? 'Unknown Artist' : _currentTrack.artist,
                                         isShuffle: _isShuffle,
@@ -3348,7 +3361,7 @@ class _VinylDisc extends StatelessWidget {
                         ),
                       ),
                     )
-                  else if (track.resolutionError != null)
+                  else if (_visibleResolutionError(track.resolutionError) != null)
                     Container(
                       width: labelSize * 0.85,
                       height: labelSize * 0.85,

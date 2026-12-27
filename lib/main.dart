@@ -120,6 +120,11 @@ class _SoundMindAppState extends State<SoundMindApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      // Timers can be frozen while backgrounded overnight: on return,
+      // an expired cool period must not still show "Taking a break".
+      AudioPlayerService.instance.clearStaleCoolPeriodErrors();
+    }
     if (state == AppLifecycleState.detached) {
       try {
         audioHandler.stop();
