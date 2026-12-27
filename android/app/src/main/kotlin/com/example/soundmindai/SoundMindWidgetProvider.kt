@@ -100,7 +100,7 @@ class SoundMindWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
-        const val ACTION_WIDGET = "com.example.soundmindai.WIDGET_ACTION"
+        const val ACTION_WIDGET = "com.kodriftdev.soundmindai.WIDGET_ACTION"
         const val EXTRA_ACTION = "widget_action"
         const val EXTRA_INDEX = "widget_index"
         private const val KEY_SUGGESTIONS = "flutter.sm_widget_suggestions"

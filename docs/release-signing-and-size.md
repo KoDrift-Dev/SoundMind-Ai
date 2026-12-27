@@ -45,12 +45,36 @@ Note: the first release-signed APK will not install over the old
 debug-signed one (different signature) — uninstall the old app first,
 once. After that, updates install normally.
 
-## Before Play Store (later, not now)
+## "Package conflicts with an existing package" (27 Dec 2026)
 
-- `applicationId` is still `com.example.soundmindai`. Pick a final ID
-  (e.g. `com.kodriftdev.soundmind`) **before** publishing; changing it
-  later means a brand-new listing. Changing it also requires
-  re-registering the app in Firebase (new `google-services.json`).
+Even after uninstall + restart the signed APK failed with this error:
+the old debug-signed `com.example.soundmindai` package was still
+present on the phone (another user / cloned-app profile), and Android
+refuses a same-ID APK signed with a different key. Signing with a
+tool/app does not change this — the signature must match the installed
+package, and a debug signature can never match your release key.
+
+Fix applied: `applicationId` changed to the final
+**`com.kodriftdev.soundmindai`**. Android treats it as a brand-new
+app, so it installs clean regardless of any leftover old package
+(delete the old SoundMind afterwards if it is still around). This is
+also the ID to publish on the Play Store — do not change it again.
+Consequences of the ID change: fresh app data (onboarding, taste
+profile, downloads list start over; music files on the phone are
+untouched and rescanned), and the home-screen widget must be
+re-added. The Kotlin `namespace`/package stays
+`com.example.soundmindai` on purpose — code identifier only.
+
+Firebase: `google-services.json` now carries a second client entry
+for the new package (copied from the old one) so builds do not fail.
+Proper cleanup when convenient: in the Firebase console
+(soundmind-6b5c8) add an Android app with package
+`com.kodriftdev.soundmindai` + the release keystore SHA-1, download
+the fresh `google-services.json`, and replace
+`android/app/google-services.json`. Until then Crashlytics/Analytics
+may still report under the old app registration.
+
+## Before Play Store (later, not now)
 - Play Store wants an App Bundle: `flutter build appbundle --release`.
   Google then generates the smallest APK per phone automatically.
 

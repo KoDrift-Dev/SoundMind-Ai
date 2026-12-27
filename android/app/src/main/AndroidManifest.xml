@@ -60,7 +60,7 @@
             android:label="SoundMind">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.example.soundmindai.WIDGET_ACTION" />
+                <action android:name="com.kodriftdev.soundmindai.WIDGET_ACTION" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

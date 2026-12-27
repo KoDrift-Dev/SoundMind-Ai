@@ -34,7 +34,14 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.example.soundmindai"
+        // Final applicationId (changed 27 Dec 2026 from com.example.soundmindai).
+        // The old ID's debug-signed install lingered on the test phone
+        // (other user/clone profile) even after uninstall+restart, so the
+        // release-signed APK failed with "package conflicts with an
+        // existing package". A new ID installs clean as a fresh app.
+        // namespace/Kotlin package intentionally stay com.example.soundmindai:
+        // they are code identifiers only and do not affect installation.
+        applicationId = "com.kodriftdev.soundmindai"
         minSdk = 24
         targetSdk = 35
         versionCode = flutter.versionCode
