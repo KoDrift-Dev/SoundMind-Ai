@@ -6260,9 +6260,6 @@ class _HeroCarouselState extends State<_HeroCarousel> {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final fallbackGifs = [
-      'assets/gif/child.gif',
-      'assets/gif/dj.gif',
-      'assets/gif/fan.gif',
       'assets/gif/headphones.gif',
       'assets/gif/pianist.gif',
     ];
@@ -6585,9 +6582,6 @@ class _PopularSongsStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final fallbackGifs = [
-      'assets/gif/child.gif',
-      'assets/gif/dj.gif',
-      'assets/gif/fan.gif',
       'assets/gif/headphones.gif',
       'assets/gif/pianist.gif',
     ];

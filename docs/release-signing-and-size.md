@@ -76,7 +76,8 @@ Biggest remaining chunks, if more shrinking is ever needed:
   — the single largest part of the APK. A smaller FFmpeg variant exists
   but must be device-tested for MP3 (`libmp3lame`) conversion before
   switching; do not swap blindly.
-- `assets/gif/` is ~6.5 MB (640x640 GIFs shown in ~170-220dp cards).
-  Resizing to 480px would save a few MB with no visible difference.
+- `assets/gif/` is ~1.9 MB after removing child/dj/fan GIFs
+  (640x640 GIFs shown in ~170-220dp cards). Resizing the remaining
+  two to 480px would save a bit more with no visible difference.
 - Always distribute the `--split-per-abi` arm64 APK, not the universal
   one — that alone is the biggest saving for users.

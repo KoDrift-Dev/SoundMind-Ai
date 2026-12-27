@@ -70,9 +70,6 @@ flutter:
     - assets/icon/light-icon.png
     - assets/bg/dark-bg.png
     - assets/bg/light-bg.png
-    - assets/gif/child.gif
-    - assets/gif/dj.gif
-    - assets/gif/fan.gif
     - assets/gif/headphones.gif
     - assets/gif/pianist.gif
   fonts:
