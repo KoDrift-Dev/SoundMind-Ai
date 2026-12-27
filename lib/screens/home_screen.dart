@@ -83,6 +83,10 @@ String _trackUniqueKey(Track t) =>
 
 String _onlineUniqueKey(OnlineSearchResult o) => 'online_${o.id}';
 
+/// Offline source tag colour — purple, as it was before (user
+/// 27 Dec: black/white badge, "purple color mai waisa kro").
+const Color _offlineTagPurple = Color(0xFF8B5CF6);
+
 /// Deduplicated interleaved section builder.
 /// Respects [alreadyShown] to guarantee zero duplicate songs across For You sections,
 /// while maintaining strict fallback backfilling so sections are never noticeably empty.
@@ -139,7 +143,10 @@ List<_HomeFeedItem> _buildDeduplicatedSection({
     }
   }
 
-  // Interleave 1 offline, 1 online into the final list and register in alreadyShown
+  // Interleave 1 online, 1 offline into the final list and register
+  // in alreadyShown. Online leads each pair: with offline first the
+  // hero + first cards were all offline and online looked missing /
+  // very late (user 27 Dec screenshot), even though it was in the mix.
   final List<_HomeFeedItem> result = [];
   int l = 0;
   int o = 0;
@@ -147,13 +154,13 @@ List<_HomeFeedItem> _buildDeduplicatedSection({
   while (result.length < targetCount &&
       (l < selectedLocal.length || o < selectedOnline.length) &&
       safety++ < 1000) {
-    if (l < selectedLocal.length) {
-      final item = _HomeFeedItem.local(selectedLocal[l++]);
+    if (o < selectedOnline.length) {
+      final item = _HomeFeedItem.online(selectedOnline[o++]);
       result.add(item);
       alreadyShown.add(item.uniqueKey);
     }
-    if (result.length < targetCount && o < selectedOnline.length) {
-      final item = _HomeFeedItem.online(selectedOnline[o++]);
+    if (result.length < targetCount && l < selectedLocal.length) {
+      final item = _HomeFeedItem.local(selectedLocal[l++]);
       result.add(item);
       alreadyShown.add(item.uniqueKey);
     }
@@ -818,12 +825,19 @@ class _HomeScreenState extends State<HomeScreen>
       await taste.ensureLoaded();
       await AudioPlayerService.instance.ensurePlayedHistoryLoaded();
       final prefs = await SharedPreferences.getInstance();
-      // Persist rotation + seen history: an app restart must not reset
-      // to the same query variant and same top songs for everyone.
-      final rotation =
-          (prefs.getInt('feed_mix_rotation_v1') ?? -1) + 1;
+      // Persist rotation + seen history. Rotation advances ONLY on an
+      // explicit refresh: advancing it on every app open changed every
+      // genre query variant, so the disk search cache always missed
+      // and online music arrived very late behind offline backfill
+      // (user 27 Dec: "online kidr gya, bohat late ata"). A normal
+      // open reuses the last rotation -> cached online sections show
+      // at once; pull-to-refresh still rotates to fresh variants.
+      final storedRotation = prefs.getInt('feed_mix_rotation_v1') ?? 0;
+      final rotation = fastRefresh ? storedRotation + 1 : storedRotation;
       _feedQueryRotation = rotation;
-      await prefs.setInt('feed_mix_rotation_v1', rotation);
+      if (fastRefresh) {
+        await prefs.setInt('feed_mix_rotation_v1', rotation);
+      }
       final seenHistory =
           prefs.getStringList('feed_seen_online_ids_v1') ?? const <String>[];
       final seenIds = seenHistory.toSet();
@@ -851,8 +865,7 @@ class _HomeScreenState extends State<HomeScreen>
           _youtubeService.searchVideosPage(query,
               page: page,
               targetGenre: genre,
-              priority: true,
-              forceRefresh: fastRefresh),
+              priority: true),
           'Feed "$genre" "$query"',
         );
         if (!mounted || generation != _feedGeneration) return;
@@ -912,10 +925,11 @@ class _HomeScreenState extends State<HomeScreen>
       }
 
       var master = buildMaster();
-      // Refresh must bring new songs: if seen-history exclusion left
-      // the master thin, fetch the NEXT query variant for the window
-      // genres before allowing repeats back in.
-      if (master.where((t) => !seenIds.contains(t.id)).length < 36) {
+      // Refresh must bring new songs, but a second full variant round
+      // (4 more serial searches) made refresh take 2-3 minutes. Only
+      // fetch it when the master is genuinely thin; otherwise the
+      // seen-history fallback tops up instantly.
+      if (master.where((t) => !seenIds.contains(t.id)).length < 12) {
         for (var i = 0; i < window.length; i++) {
           await fetchGenre(window[i], rotation + i + 1);
           if (!mounted || generation != _feedGeneration) return;
@@ -956,10 +970,14 @@ class _HomeScreenState extends State<HomeScreen>
       unawaited(AudioPlayerService.instance
           .publishWidgetOnlineSuggestions(_onlineFeedPool));
 
-      // Restore the earned personal shelves (removed in the genre-mix
-      // rewrite — user asked where the sections went, 27 Dec). They
-      // load AFTER the genre-mix sections are already on screen, and
-      // only when taste has actually earned them.
+      // More For You tail right away (unawaited, paced serial slot).
+      if (mounted && generation == _feedGeneration) {
+        unawaited(_loadMoreForYou());
+      }
+      // Earned personal shelves load in the BACKGROUND: awaiting them
+      // here kept the pull-to-refresh spinner alive for two extra
+      // serial searches after the main sections were already new.
+      unawaited(() async {
       final becauseArtist = taste.becauseArtist;
       final becauseResults = becauseArtist == null
           ? <OnlineSearchResult>[]
@@ -1014,14 +1032,7 @@ class _HomeScreenState extends State<HomeScreen>
         _topGenrePool = topPool.take(24).toList();
         _topGenreLabel = _topGenrePool.isEmpty ? null : topGenre;
       });
-      // Sab load: populate the More For You tail right away instead
-      // of waiting for the user to scroll to the very bottom first
-      // (27 Dec: "last par More For You par bhi sab load ho jayn").
-      // Serial search slot keeps this paced; scroll then keeps
-      // appending page after page, infinite.
-      if (mounted && generation == _feedGeneration) {
-        unawaited(_loadMoreForYou());
-      }
+      }());
     } catch (e, st) {
       debugPrint('HomeScreen: _loadOnlineFeedPool error: $e\n$st');
     } finally {
@@ -6512,16 +6523,12 @@ class _HeroCarouselState extends State<_HeroCarousel> {
                                       ? (isDark
                                           ? onlineAccent.withValues(alpha: 0.35)
                                           : onlineAccent.withValues(alpha: 0.20))
-                                      : (isDark
-                                          ? Colors.black.withValues(alpha: 0.55)
-                                          : Colors.white.withValues(alpha: 0.75)),
+                                      : _offlineTagPurple.withValues(alpha: 0.35),
                                   shape: BoxShape.circle,
                                   border: Border.all(
                                     color: isOnline
                                         ? onlineAccent.withValues(alpha: 0.7)
-                                        : (isDark
-                                            ? Colors.white.withValues(alpha: 0.2)
-                                            : Colors.black.withValues(alpha: 0.12)),
+                                        : _offlineTagPurple.withValues(alpha: 0.7),
                                     width: 1,
                                   ),
                                 ),
@@ -6535,7 +6542,7 @@ class _HeroCarouselState extends State<_HeroCarousel> {
                                         ? (isDark
                                             ? const Color(0xFFB4A5FF)
                                             : onlineAccent)
-                                        : (isDark ? Colors.white70 : Colors.black87),
+                                        : const Color(0xFFC4B5FD),
                                   ),
                                 ),
                               ),
@@ -6899,16 +6906,12 @@ class _PopSongCardState extends State<_PopSongCard> {
                                 ? (widget.isDark
                                     ? onlineAccent.withValues(alpha: 0.35)
                                     : onlineAccent.withValues(alpha: 0.20))
-                                : (widget.isDark
-                                    ? Colors.black.withValues(alpha: 0.55)
-                                    : Colors.white.withValues(alpha: 0.75)),
+                                : _offlineTagPurple.withValues(alpha: 0.35),
                             shape: BoxShape.circle,
                             border: Border.all(
                               color: isOnline
                                   ? onlineAccent.withValues(alpha: 0.7)
-                                  : (widget.isDark
-                                      ? Colors.white.withValues(alpha: 0.2)
-                                      : Colors.black.withValues(alpha: 0.12)),
+                                  : _offlineTagPurple.withValues(alpha: 0.7),
                               width: 1,
                             ),
                           ),
@@ -6922,7 +6925,7 @@ class _PopSongCardState extends State<_PopSongCard> {
                                   ? (widget.isDark
                                       ? const Color(0xFFB4A5FF)
                                       : onlineAccent)
-                                  : (widget.isDark ? Colors.white70 : Colors.black87),
+                                  : const Color(0xFFC4B5FD),
                             ),
                           ),
                         ),
@@ -7347,16 +7350,12 @@ class _MusicListSection extends StatelessWidget {
                                       ? (isDark
                                           ? onlineAccent.withValues(alpha: 0.35)
                                           : onlineAccent.withValues(alpha: 0.20))
-                                      : (isDark
-                                          ? Colors.black.withValues(alpha: 0.55)
-                                          : Colors.white.withValues(alpha: 0.75)),
+                                      : _offlineTagPurple.withValues(alpha: 0.35),
                                   shape: BoxShape.circle,
                                   border: Border.all(
                                     color: isOnline
                                         ? onlineAccent.withValues(alpha: 0.7)
-                                        : (isDark
-                                            ? Colors.white.withValues(alpha: 0.2)
-                                            : Colors.black.withValues(alpha: 0.12)),
+                                        : _offlineTagPurple.withValues(alpha: 0.7),
                                     width: 1,
                                   ),
                                 ),
@@ -7370,7 +7369,7 @@ class _MusicListSection extends StatelessWidget {
                                         ? (isDark
                                             ? const Color(0xFFB4A5FF)
                                             : onlineAccent)
-                                        : (isDark ? Colors.white70 : Colors.black87),
+                                        : const Color(0xFFC4B5FD),
                                   ),
                                 ),
                               ),
@@ -7404,12 +7403,12 @@ class _MusicListSection extends StatelessWidget {
                                   decoration: BoxDecoration(
                                     color: isOnline
                                         ? onlineAccent.withValues(alpha: isDark ? 0.22 : 0.12)
-                                        : accentColor.withValues(alpha: isDark ? 0.20 : 0.10),
+                                        : _offlineTagPurple.withValues(alpha: isDark ? 0.22 : 0.12),
                                     borderRadius: BorderRadius.circular(4),
                                     border: Border.all(
                                       color: isOnline
                                           ? onlineAccent.withValues(alpha: 0.4)
-                                          : accentColor.withValues(alpha: 0.3),
+                                          : _offlineTagPurple.withValues(alpha: 0.45),
                                       width: 0.8,
                                     ),
                                   ),
@@ -7419,7 +7418,7 @@ class _MusicListSection extends StatelessWidget {
                                       Icon(
                                         isOnline ? Icons.cloud_rounded : Icons.phone_android_rounded,
                                         size: 9.5,
-                                        color: isOnline ? onlineAccent : accentColor,
+                                        color: isOnline ? onlineAccent : _offlineTagPurple,
                                       ),
                                       const SizedBox(width: 3),
                                       Text(
@@ -7428,7 +7427,7 @@ class _MusicListSection extends StatelessWidget {
                                           fontFamily: AppTypography.uiFont,
                                           fontSize: 9.5,
                                           fontWeight: FontWeight.w700,
-                                          color: isOnline ? onlineAccent : accentColor,
+                                          color: isOnline ? onlineAccent : _offlineTagPurple,
                                         ),
                                       ),
                                     ],

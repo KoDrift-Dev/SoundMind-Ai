@@ -1618,9 +1618,13 @@ class YoutubeService {
       resolveDownloadStream(String videoId) async {
     _streamResolveStarted();
     try {
+      // Foreground: the user tapped Download. As a background job it
+      // queued behind every auto-next/queue-fill resolve and sat at
+      // 0 B indefinitely (27 Dec screenshot). Still serialized with
+      // the same pacing/cooldown — only queue priority changes.
       final stream = await InnertubePlayer.instance.resolve(
         videoId,
-        background: true,
+        background: false,
         probe: (c) =>
             _probeStreamUrl(c.url, c.headers, totalBytes: c.contentLength),
       );

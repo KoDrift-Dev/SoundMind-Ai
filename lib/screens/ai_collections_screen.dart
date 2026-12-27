@@ -402,13 +402,18 @@ class AiCollectionsScreenState extends State<AiCollectionsScreen> with SingleTic
               ),
             ],
           ),
-          child: Badge(
-            isLabelVisible: badgeCount > 0,
-            label: Text('$badgeCount'),
-            backgroundColor: AppColors.pink,
-            child: Icon(icon,
-                color: isDark ? Colors.white : const Color(0xFF1E293B),
-                size: 21),
+          // Center: without it the Badge child sat in the circle's
+          // top-left corner and looked cut (Library download icon,
+          // user 27 Dec screenshot).
+          child: Center(
+            child: Badge(
+              isLabelVisible: badgeCount > 0,
+              label: Text('$badgeCount'),
+              backgroundColor: AppColors.pink,
+              child: Icon(icon,
+                  color: isDark ? Colors.white : const Color(0xFF1E293B),
+                  size: 21),
+            ),
           ),
         ),
       ),
