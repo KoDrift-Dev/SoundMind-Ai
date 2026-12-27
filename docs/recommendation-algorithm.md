@@ -25,9 +25,20 @@ completion/skip/search/like.
    - Title words are NOT learned (only style signal words).
    - Decay ~8-day half-life; skips are negative signals.
 3. Diversity re-rank
-   - Artist repeat penalty (hard after 2), same-song variant dedupe
-     everywhere (channels/languages/spellings, Urdu-script titles),
-     played songs excluded from auto-queue.
+   - Artist repeat penalty (hard after 2).
+   - Same-song variants (channels/languages/spellings, Urdu-script
+     titles) collapse to ONE version in any auto-generated list —
+     the song is never blocked, one creator's version stays
+     discoverable and playable.
+   - Recent-play suppression, not a permanent block: after the
+     user plays a song, its other versions do not flood the feed
+     (last 30 plays) or auto-queue (last 50 plays). No title is
+     blacklisted — tastes differ per user, so nothing is hardcoded.
+     Once a song leaves the recent window it can naturally
+     resurface, one version at a time.
+   - Explicit intent always wins: manual search shows EVERY
+     version of a song, and tap-to-play / Add to queue / history /
+     favorites / Jump Back In are never filtered.
 
 ## First-time user
 No genre + no history = universal Bollywood + Pakistani trending,

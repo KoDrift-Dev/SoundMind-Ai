@@ -326,6 +326,42 @@ bool isPlayedSong(String title, String? artist,
       isSameSongTitle(title, p.title, artistA: artist, artistB: p.artist));
 }
 
+/// How many recent plays suppress same-song variants in the
+/// auto-generated feed. This is NOT a permanent block and NOT a
+/// per-song blacklist: no title is ever banned. A song the user
+/// just played (any one creator's version — that play is always
+/// allowed) simply does not flood the feed with every other
+/// creator/singer/language version of itself. Once it falls out
+/// of the recent window it can naturally resurface, one version
+/// at a time. Manual search is never filtered by this — when the
+/// user searches for the song themselves, every version shows.
+const int recentPlayedFeedSuppressionCount = 30;
+
+/// Same idea for auto-built queues (auto-next/mixes/shuffle):
+/// recently played songs do not come back, but only within this
+/// recent window — never a lifetime ban.
+const int recentPlayedQueueExclusionCount = 50;
+
+/// Drops items that are same-song variants (any channel/singer/
+/// language) of the [recentPlayed] songs. [recentPlayed] is most
+/// recent first; only the first [window] entries suppress.
+/// Explicit surfaces (manual search, history, favorites, library)
+/// must NOT call this — only auto-generated feed/queue pools.
+List<T> suppressRecentlyPlayedVariants<T>(
+  List<T> items, {
+  required String Function(T item) titleOf,
+  String Function(T item)? artistOf,
+  required List<({String title, String? artist})> recentPlayed,
+  int window = recentPlayedFeedSuppressionCount,
+}) {
+  if (items.isEmpty || recentPlayed.isEmpty) return items;
+  final recent = recentPlayed.take(window).toList();
+  return items
+      .where((item) =>
+          !isPlayedSong(titleOf(item), artistOf?.call(item), recent))
+      .toList();
+}
+
 /// Query plan for non-stop auto-next replenishment.
 ///
 /// Order: the user's selected genres first (rotated by [attempt] so

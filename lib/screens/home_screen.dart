@@ -801,6 +801,21 @@ class _HomeScreenState extends State<HomeScreen>
     return [...unseen, ...seen.take(minKeep - unseen.length)];
   }
 
+  /// Drops same-song variants (every other creator/singer/language
+  /// version) of recently played songs from an auto-generated pool.
+  /// Not a permanent block: only the recent-play window is
+  /// suppressed, the played version itself lives in Jump Back In /
+  /// history, and manual search always shows every version.
+  List<OnlineSearchResult> _suppressRecentVariants(
+      List<OnlineSearchResult> pool) {
+    return suppressRecentlyPlayedVariants(
+      pool,
+      titleOf: (t) => t.title,
+      artistOf: (t) => t.artist,
+      recentPlayed: AudioPlayerService.instance.recentPlayedSongs,
+    );
+  }
+
   /// Trending query variants for the Popular pool — a different pair is
   /// picked on every refresh so the trending section varies even on page 1.
   static const List<String> _trendingQueryVariants = [
@@ -997,6 +1012,7 @@ class _HomeScreenState extends State<HomeScreen>
       final preferred = UserPreferencesService.instance.getPreferredGenres();
       final taste = TasteProfileService.instance;
       await taste.ensureLoaded();
+      await AudioPlayerService.instance.ensurePlayedHistoryLoaded();
       final personalized = taste.personalizedQueries();
       final rotation = _feedQueryRotation++;
 
@@ -1056,16 +1072,18 @@ class _HomeScreenState extends State<HomeScreen>
       if (!mounted || generation != _feedGeneration) return;
 
       final featuredCombined = dedupeSameSongs(
-        _dropPreviouslyShown(
-            taste.rankOnline(featuredRaw), 8, _lastFeedOnlineIds),
+        _suppressRecentVariants(_dropPreviouslyShown(
+            taste.rankOnline(featuredRaw), 8, _lastFeedOnlineIds)),
         titleOf: (t) => t.title, artistOf: (t) => t.artist,
       );
       final popularCombined = dedupeSameSongs(
-        _dropPreviouslyShown(
+        _suppressRecentVariants(_dropPreviouslyShown(
             taste.rankOnline(popularRaw, sourceBoost: 6),
             8,
-            _lastFeedOnlineIds),
-        titleOf: (t) => t.title, artistOf: (t) => t.artist,
+            _lastFeedOnlineIds)),
+        titleOf: (t) => t.title,
+        artistOf: (t) => t.artist,
+        avoidTitles: featuredCombined.map((t) => t.title).toList(),
       );
 
       if (featuredCombined.isNotEmpty || popularCombined.isNotEmpty) {
@@ -1114,8 +1132,8 @@ class _HomeScreenState extends State<HomeScreen>
         );
         if (!mounted || generation != _feedGeneration) return;
         final yourMusicCombined = dedupeSameSongs(
-          _dropPreviouslyShown(
-              taste.rankOnline(yourMusicRaw), 10, _lastFeedOnlineIds),
+          _suppressRecentVariants(_dropPreviouslyShown(
+              taste.rankOnline(yourMusicRaw), 10, _lastFeedOnlineIds)),
           titleOf: (t) => t.title, artistOf: (t) => t.artist,
         );
 
@@ -1170,27 +1188,30 @@ class _HomeScreenState extends State<HomeScreen>
             ).take(80).toList();
           }
           var newReleases = dedupeSameSongs(
-            _dropPreviouslyShown(
+            _suppressRecentVariants(_dropPreviouslyShown(
                 taste.rankOnline(newReleasesRaw, sourceBoost: 8),
                 12,
-                _lastFeedOnlineIds),
+                _lastFeedOnlineIds)),
             titleOf: (t) => t.title, artistOf: (t) => t.artist,
           );
           if (newReleases.length < 12) {
             // Top up from this round's other pools so the strip is
             // never a single lonely card.
             newReleases = dedupeSameSongs(
-              [
+              _suppressRecentVariants([
                 ...newReleases,
                 ...taste.rankOnline([...yourMusicRaw, ...popularRaw]),
-              ],
+              ]),
               titleOf: (t) => t.title, artistOf: (t) => t.artist,
             );
           }
           _newReleasesPool = newReleases.take(30).toList();
           // Similar artists, not the same singer's catalogue: cap
           // the seed artist at 3 in the Because pool.
-          final becauseRanked = taste.rankOnline(becauseResults);
+          final becauseRanked = dedupeSameSongs(
+            _suppressRecentVariants(taste.rankOnline(becauseResults)),
+            titleOf: (t) => t.title, artistOf: (t) => t.artist,
+          );
           var seedArtistCount = 0;
           _becausePool = becauseRanked.where((t) {
             if (t.artist.toLowerCase().contains(
@@ -1200,7 +1221,10 @@ class _HomeScreenState extends State<HomeScreen>
             return true;
           }).take(24).toList();
           _becauseArtist = becauseArtist;
-          _topGenrePool = taste.rankOnline(topGenreResults).take(24).toList();
+          _topGenrePool = dedupeSameSongs(
+            _suppressRecentVariants(taste.rankOnline(topGenreResults)),
+            titleOf: (t) => t.title, artistOf: (t) => t.artist,
+          ).take(24).toList();
           _topGenreLabel = topGenre;
         });
         _lastFeedOnlineIds = _onlineFeedPool.map((t) => t.id).toSet();
@@ -1277,10 +1301,10 @@ class _HomeScreenState extends State<HomeScreen>
           ..._yourMusicOnlinePool.map((t) => t.id),
         };
         final fresh = dedupeSameSongs(
-          taste
+          _suppressRecentVariants(taste
               .rankOnline(results, sourceBoost: 3)
               .where((t) => !existing.contains(t.id))
-              .toList(),
+              .toList()),
           titleOf: (t) => t.title, artistOf: (t) => t.artist,
           avoidTitles: [
             ..._moreForYouPool.reversed.take(60).map((t) => t.title),
@@ -1423,6 +1447,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   Future<void> _loadMixes() async {
     if (!mounted) return;
+    await AudioPlayerService.instance.ensurePlayedHistoryLoaded();
     setState(() {
       _isMixesLoading = true;
       _mixesError = null;
@@ -1520,7 +1545,10 @@ class _HomeScreenState extends State<HomeScreen>
       for (final seed in seeds) {
         final tracks = await _youtubeService.getRadioMix(
             seed.track.id, seed.track.title, seed.track.artist);
-        if (tracks.length >= 8) {
+        final mixTracks = tracks.isEmpty
+            ? tracks
+            : [tracks.first, ..._suppressRecentVariants(tracks.skip(1).toList())];
+        if (mixTracks.length >= 8) {
           final shortTitle = seed.track.title
               .split(RegExp(r'\s+[-|]\s+|\s*\|\s*'))
               .first
@@ -1528,7 +1556,7 @@ class _HomeScreenState extends State<HomeScreen>
           loaded.add(_OnlineMix(
             genre: seed.label,
             title: 'Mix - $shortTitle',
-            tracks: tracks,
+            tracks: mixTracks,
             isRadio: true,
           ));
           if (mounted) setState(() => _mixes = List.of(loaded));
@@ -1581,6 +1609,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   Future<void> _loadSingles({bool refresh = false}) async {
     if (!mounted) return;
+    await AudioPlayerService.instance.ensurePlayedHistoryLoaded();
     final genreAtStart = _selectedSinglesGenre;
     if (refresh) {
       setState(() {
@@ -1629,11 +1658,15 @@ class _HomeScreenState extends State<HomeScreen>
 
       if (mounted) {
         final fresh = dedupeSameSongs(
-          _dropPreviouslyShown(results, 8, _lastSinglesIds),
+          _suppressRecentVariants(
+              _dropPreviouslyShown(results, 8, _lastSinglesIds)),
           titleOf: (t) => t.title,
           artistOf: (t) => t.artist,
-          avoidTitles:
-              _popularOnlinePool.take(20).map((t) => t.title).toList(),
+          avoidTitles: [
+            ..._popularOnlinePool.take(20).map((t) => t.title),
+            ..._featuredOnlinePool.take(20).map((t) => t.title),
+            ..._yourMusicOnlinePool.take(20).map((t) => t.title),
+          ],
         );
         setState(() {
           _singles = fresh;
@@ -1688,7 +1721,8 @@ class _HomeScreenState extends State<HomeScreen>
         if (!mounted || genreAtStart != _selectedSinglesGenre) return;
         final existingIds = _singles.map((s) => s.id).toSet();
         final filtered = dedupeSameSongs(
-          more.where((s) => !existingIds.contains(s.id)).toList(),
+          _suppressRecentVariants(
+              more.where((s) => !existingIds.contains(s.id)).toList()),
           titleOf: (t) => t.title, artistOf: (t) => t.artist,
           avoidTitles: _singles.reversed.take(60).map((t) => t.title).toList(),
         );
@@ -1746,7 +1780,8 @@ class _HomeScreenState extends State<HomeScreen>
         return;
       }
 
-      candidates = dedupeSameSongs(candidates, titleOf: (t) => t.title, artistOf: (t) => t.artist);
+      candidates = dedupeSameSongs(_suppressRecentVariants(candidates),
+          titleOf: (t) => t.title, artistOf: (t) => t.artist);
       candidates.shuffle();
       final first = candidates.first;
       // Spread artists so the queue is a mix, not one singer in a row.

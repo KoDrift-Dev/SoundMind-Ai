@@ -95,30 +95,34 @@ class AudioPlayerService extends ChangeNotifier {
   final List<Track> _playbackHistory = [];
   List<Track> get playbackHistory => List.unmodifiable(_playbackHistory);
 
-  // ── Played-song exclusion for auto-queues ──────────────────────
-  // A song that already played must not come back into an auto-built
-  // queue (auto-next, mixes, shuffle, Play All, widget) — not even
-  // as a different channel's upload of the same core title. History
-  // is persisted (own key; the home screen's online_play_history is
-  // read too) so it survives app restarts. Explicit user actions
-  // (tap a song, Add to queue) are never blocked.
+  // ── Recent-play suppression for auto surfaces ──────────────────
+  // NOT a permanent block and NOT a per-song blacklist: no title is
+  // ever banned, and the version the user chose always plays. What
+  // this prevents is the flood: play one creator's version of a
+  // song and the auto-generated feed/queue must not fill up with
+  // every other creator/singer/language version of that same song.
+  // Suppression only covers a recent window (feed: last
+  // [recentPlayedFeedSuppressionCount] plays, auto-queue: last
+  // [recentPlayedQueueExclusionCount]); after that the song can
+  // naturally resurface, one version at a time. Explicit user
+  // intent always wins: manual search shows every version, and
+  // tap-to-play / Add to queue / history / favorites are never
+  // filtered. History is persisted so the window survives restarts.
   static const _playedHistoryKey = 'sm_queue_played_history';
-  final Set<String> _playedOnlineIds = {};
-  final List<({String title, String? artist})> _playedSongs = [];
+  final List<({String? id, String title, String? artist})> _playedSongs = [];
   bool _playedHistoryLoaded = false;
+
+  /// Most-recent-first played songs, for feed suppression helpers.
+  List<({String title, String? artist})> get recentPlayedSongs =>
+      [for (final p in _playedSongs) (title: p.title, artist: p.artist)];
+
+  Future<void> ensurePlayedHistoryLoaded() => _ensurePlayedHistoryLoaded();
 
   Future<void> _ensurePlayedHistoryLoaded() async {
     if (_playedHistoryLoaded) return;
     _playedHistoryLoaded = true;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final idsRaw = prefs.getString('${_playedHistoryKey}_ids');
-      if (idsRaw != null && idsRaw.isNotEmpty) {
-        final ids = jsonDecode(idsRaw);
-        if (ids is List) {
-          _playedOnlineIds.addAll(ids.whereType<String>());
-        }
-      }
       for (final key in [_playedHistoryKey, 'online_play_history']) {
         final raw = prefs.getString(key);
         if (raw == null || raw.isEmpty) continue;
@@ -128,11 +132,21 @@ class AudioPlayerService extends ChangeNotifier {
           if (e is! Map) continue;
           final id = e['id'] as String?;
           final title = e['title'] as String?;
-          if (id != null && id.isNotEmpty) _playedOnlineIds.add(id);
-          if (title != null && title.isNotEmpty) {
-            _playedSongs.add((title: title, artist: e['artist'] as String?));
+          if (title == null || title.isEmpty) continue;
+          final artist = e['artist'] as String?;
+          // Merge without duplicates: a play recorded before this
+          // load finished must not be counted twice in the window.
+          final alreadyKnown = _playedSongs.any((p) =>
+              (id != null && id.isNotEmpty && p.id == id) ||
+              isSameSongTitle(title, p.title,
+                  artistA: artist, artistB: p.artist));
+          if (!alreadyKnown) {
+            _playedSongs.add((id: id, title: title, artist: artist));
           }
         }
+      }
+      if (_playedSongs.length > 100) {
+        _playedSongs.removeRange(100, _playedSongs.length);
       }
     } catch (_) {}
   }
@@ -140,10 +154,12 @@ class AudioPlayerService extends ChangeNotifier {
   void _recordPlayedOnline(Track track) {
     final id = track.onlineId;
     if (id == null || id.isEmpty) return;
-    _playedOnlineIds.add(id);
-    _playedSongs.removeWhere(
-        (p) => isSameSongTitle(track.title, p.title, artistA: track.artist, artistB: p.artist));
-    _playedSongs.insert(0, (title: track.title, artist: track.artist));
+    _playedSongs.removeWhere((p) =>
+        p.id == id ||
+        isSameSongTitle(track.title, p.title,
+            artistA: track.artist, artistB: p.artist));
+    _playedSongs
+        .insert(0, (id: id, title: track.title, artist: track.artist));
     if (_playedSongs.length > 100) {
       _playedSongs.removeRange(100, _playedSongs.length);
     }
@@ -155,26 +171,42 @@ class AudioPlayerService extends ChangeNotifier {
             _playedHistoryKey,
             jsonEncode([
               for (final p in _playedSongs)
-                {'title': p.title, 'artist': p.artist},
-              // ids ride along on a title-less entry list below
+                {'id': p.id, 'title': p.title, 'artist': p.artist},
             ]));
-        await prefs.setString(
-            '${_playedHistoryKey}_ids', jsonEncode(_playedOnlineIds.toList()));
       } catch (_) {}
     }());
   }
 
-  /// True when this online song already played (by id, or same core
-  /// title from a different channel). Sync best-effort for UI queue
-  /// builders; the async paths load persisted history first.
-  bool wasPlayedOnline(String? onlineId, String title, String? artist) {
+  bool _isVariantOfRecent(
+      String? onlineId, String title, String? artist, int window) {
+    final recent = _playedSongs.take(window);
     if (onlineId != null &&
         onlineId.isNotEmpty &&
-        _playedOnlineIds.contains(onlineId)) {
+        recent.any((p) => p.id == onlineId)) {
       return true;
     }
-    return isPlayedSong(title, artist, _playedSongs);
+    return isPlayedSong(title, artist,
+        [for (final p in recent) (title: p.title, artist: p.artist)]);
   }
+
+  /// True when this song is a variant (any channel/singer/language)
+  /// of one of the last [recentPlayedFeedSuppressionCount] plays.
+  /// Auto-generated feed pools drop these so one played song does
+  /// not flood the feed with its other versions. Manual search,
+  /// history and favorites never consult this.
+  bool isRecentlyPlayedVariant(
+          String? onlineId, String title, String? artist) =>
+      _isVariantOfRecent(
+          onlineId, title, artist, recentPlayedFeedSuppressionCount);
+
+  /// True when this online song played within the recent queue
+  /// window (by id, or same core title from a different channel).
+  /// Sync best-effort for UI queue builders; the async paths load
+  /// persisted history first. Not a lifetime ban — older plays
+  /// fall out of the window and may return naturally.
+  bool wasPlayedOnline(String? onlineId, String title, String? artist) =>
+      _isVariantOfRecent(
+          onlineId, title, artist, recentPlayedQueueExclusionCount);
 
   Timer? _sleepTimer;
   DateTime? _sleepEndTime;
@@ -954,7 +986,9 @@ class AudioPlayerService extends ChangeNotifier {
           seedTitle,
           if (currentTrack != null) currentTrack!.title,
           ...currentPlaylist.map((t) => t.title),
-          ..._playedSongs.take(60).map((p) => p.title),
+          ..._playedSongs
+              .take(recentPlayedQueueExclusionCount)
+              .map((p) => p.title),
         ],
       );
       final placeholders = <Track>[];

@@ -56,6 +56,53 @@ void main() {
         reason: 'three Chan Kitha variants = one song + one other');
   });
 
+  test('recent play suppresses other versions in feed, not forever', () {
+    // User played ONE creator's version — that play is fine. The
+    // auto feed must not then fill with every other version.
+    final feed = [
+      ('Chana Kithan Guzari Aasyi Raat', 'Shaheen Dance'),
+      ('Chan Kita guzari hey', 'sad heart'),
+      ('چن کتھاں گزاری رات', 'Rohi Sur'),
+      ('Tere Bina Zindagi Se', 'Lata Mangeshkar'),
+      ('Pasoori | Coke Studio', 'Ali Sethi'),
+    ];
+    final recent = [
+      (title: 'Chan Kithan Guzari | Attaullah Khan', artist: 'Attaullah Khan'),
+    ];
+    final kept = suppressRecentlyPlayedVariants(
+      feed,
+      titleOf: (t) => t.$1,
+      artistOf: (t) => t.$2,
+      recentPlayed: recent,
+    );
+    expect(kept.map((t) => t.$1),
+        ['Tere Bina Zindagi Se', 'Pasoori | Coke Studio']);
+
+    // Not a permanent block: once the song falls out of the recent
+    // window, a version can naturally resurface in the feed.
+    final laterRecent = [
+      for (var i = 0; i < recentPlayedFeedSuppressionCount; i++)
+        (title: 'Some Other Song $i', artist: 'Singer $i'),
+      ...recent,
+    ];
+    final resurfaced = suppressRecentlyPlayedVariants(
+      feed,
+      titleOf: (t) => t.$1,
+      artistOf: (t) => t.$2,
+      recentPlayed: laterRecent,
+    );
+    expect(resurfaced.length, feed.length);
+
+    // No recent play = nothing suppressed; a new user still
+    // discovers the song (one version via dedupeSameSongs).
+    expect(
+      suppressRecentlyPlayedVariants(feed,
+              titleOf: (t) => t.$1, artistOf: (t) => t.$2, recentPlayed: [])
+          .length,
+      feed.length,
+    );
+  });
+
   test('Coke Studio series words do not collapse different songs', () {
     expect(
       isSameSongTitle('Pasoori | Coke Studio Season 14',

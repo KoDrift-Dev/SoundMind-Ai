@@ -621,9 +621,11 @@ class YoutubeService {
       );
     }
     // Same-song variants (different channels/languages/spellings)
-    // collapse at the source, so feed/queue/mixes never show
-    // "Chan Kitha" three times. Manual search keeps variants —
-    // there the user asked for that song.
+    // collapse to ONE version at the source, so an auto-generated
+    // feed/queue/mix never shows the same song three times. This
+    // is not a block: that one version is discoverable/playable,
+    // and manual search (isManualSearch, handled above) keeps
+    // every version — there the user asked for that song.
     return dedupeSameSongs(results,
         titleOf: (t) => t.title, artistOf: (t) => t.artist);
   }
