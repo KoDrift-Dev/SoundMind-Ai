@@ -279,3 +279,40 @@ bool isPlayedSong(String title, String? artist,
   return played.any((p) =>
       isSameSongTitle(title, p.title, artistA: artist, artistB: p.artist));
 }
+
+/// Query plan for non-stop auto-next replenishment.
+///
+/// Order: the user's selected genres first (rotated by [attempt] so
+/// repeated replenishes walk through every genre instead of trapping
+/// the queue in the first one), then learned-taste queries, then the
+/// universal Bollywood + Pakistani trending mix as the always-there
+/// fallback so the queue can never run dry. Deduped, order kept.
+List<String> buildAutoNextQueryPlan({
+  List<String> genreQueries = const [],
+  List<String> personalizedQueries = const [],
+  int attempt = 0,
+}) {
+  final genres = genreQueries.where((q) => q.trim().isNotEmpty).toList();
+  final rotated = genres.isEmpty
+      ? const <String>[]
+      : [
+          for (var i = 0; i < genres.length; i++)
+            genres[(attempt + i) % genres.length],
+        ];
+  final plan = <String>[];
+  for (final q in [
+    ...rotated,
+    ...personalizedQueries,
+    'latest Bollywood Pakistani trending songs mix',
+    'trending Pakistani and Indian hit songs latest',
+  ]) {
+    final query = q.trim();
+    if (query.isNotEmpty && !plan.contains(query)) plan.add(query);
+  }
+  return plan;
+}
+
+/// Search page for a replenish attempt: page 1 first, then deeper
+/// pages, so when every page-1 song is already played/queued the
+/// next replenish finds fresh songs instead of the same dead pool.
+int autoNextPageForAttempt(int attempt) => 1 + (attempt % 4);

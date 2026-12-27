@@ -179,6 +179,7 @@ class AudioPlayerService extends ChangeNotifier {
   Timer? _sleepTimer;
   DateTime? _sleepEndTime;
   bool _sleepEndOfSong = false;
+  Duration? _sleepSetDuration;
   StreamSubscription<ProcessingState>? _sleepEndSub;
   final StreamController<Duration?> _sleepTimerStreamCtrl = StreamController<Duration?>.broadcast();
   Stream<Duration?> get sleepTimerStream => _sleepTimerStreamCtrl.stream;
@@ -772,7 +773,14 @@ class AudioPlayerService extends ChangeNotifier {
   final Set<String> _queuedOnlineIds = {};
   bool _isReplenishingAutoNext = false;
   Timer? _autoNextDeferTimer;
+  Timer? _autoNextWatchdog;
+  int _autoNextAttempt = 0;
   DateTime? _lastAutoNextReplenishAt;
+
+  /// Keep this many songs queued ahead of the current one so
+  /// playback is non-stop: buds in, song after song, queue never
+  /// empties while online music is playing.
+  static const _autoNextBufferTarget = 6;
   String? _currentAutoNextSeedVideoId;
   String? _currentAutoNextSeedTitle;
   String? _currentAutoNextSeedArtist;
@@ -802,12 +810,23 @@ class AudioPlayerService extends ChangeNotifier {
     _autoNextDeferTimer = Timer(const Duration(seconds: 20), () {
       _checkAndReplenishAutoNext();
     });
+    // Watchdog: even if a track-change check is missed or a
+    // replenish found nothing, keep topping the queue up.
+    _autoNextWatchdog?.cancel();
+    _autoNextWatchdog =
+        Timer.periodic(const Duration(seconds: 30), (_) {
+      if (_isAutoNextEnabled && player.playing) {
+        _checkAndReplenishAutoNext();
+      }
+    });
   }
 
   /// Disables auto-next mode (e.g. when playing local tracks or stopping).
   void stopAutoNext() {
     _autoNextDeferTimer?.cancel();
     _autoNextDeferTimer = null;
+    _autoNextWatchdog?.cancel();
+    _autoNextWatchdog = null;
     _isAutoNextEnabled = false;
     _currentAutoNextSeedVideoId = null;
     _currentAutoNextSeedTitle = null;
@@ -819,9 +838,11 @@ class AudioPlayerService extends ChangeNotifier {
     if (!_isAutoNextEnabled || _isReplenishingAutoNext) return;
     final curIdx = player.currentIndex ?? 0;
     final remaining = (currentPlaylist.length - 1) - curIdx;
-    if (remaining >= 3) return;
+    if (remaining >= _autoNextBufferTarget) return;
     final last = _lastAutoNextReplenishAt;
-    if (remaining > 0 && last != null) {
+    // Urgent (<=2 left): replenish now, cooldown must not starve
+    // the queue. Otherwise keep the calm 45s pacing.
+    if (remaining > 2 && last != null) {
       final elapsed = DateTime.now().difference(last);
       const cooldown = Duration(seconds: 45);
       if (elapsed < cooldown) {
@@ -840,9 +861,15 @@ class AudioPlayerService extends ChangeNotifier {
     _isReplenishingAutoNext = true;
 
     try {
-      final seedId = _currentAutoNextSeedVideoId ?? currentTrack?.onlineId ?? '';
-      final seedTitle = _currentAutoNextSeedTitle ?? currentTrack?.title ?? '';
-      final seedArtist = _currentAutoNextSeedArtist ?? currentTrack?.artist ?? '';
+      // Seed from the song actually playing now, so the queue
+      // follows its genre/mood — not a stale first seed, and not
+      // the last queued song (that drifted the genre away).
+      final playing = currentTrack;
+      final seedId = (playing?.onlineId?.isNotEmpty ?? false)
+          ? playing!.onlineId!
+          : (_currentAutoNextSeedVideoId ?? '');
+      final seedTitle = playing?.title ?? _currentAutoNextSeedTitle ?? '';
+      final seedArtist = playing?.artist ?? _currentAutoNextSeedArtist ?? '';
 
       if (seedId.isEmpty && seedTitle.isEmpty) {
         _isReplenishingAutoNext = false;
@@ -857,32 +884,44 @@ class AudioPlayerService extends ChangeNotifier {
         seedArtist,
       );
 
-      // Universal genre (none selected): related videos alone trap
-      // the queue in the seed's genre/singer. Blend in the universal
-      // Bollywood + Pakistani trending pool (search-cached, one calm
-      // request) so the queue stays a universal mix.
-      if (UserPreferencesService.instance.getPreferredGenres().isEmpty) {
+      bool isFresh(OnlineSearchResult c) =>
+          !_queuedOnlineIds.contains(c.id) &&
+          !currentPlaylist.any((t) => t.onlineId == c.id) &&
+          !wasPlayedOnline(c.id, c.title, c.artist);
+
+      // Genre-aware top-up: selected genres first, then learned
+      // taste, then universal mix — walking deeper search pages on
+      // each attempt so an exhausted page-1 pool never empties the
+      // queue. Searches stay calm/serial (search slot), max 3.
+      final attempt = _autoNextAttempt++;
+      final plan = buildAutoNextQueryPlan(
+        genreQueries: UserPreferencesService.instance
+            .getPreferredGenres()
+            .map(YoutubeService.queryForGenre)
+            .toList(),
+        personalizedQueries:
+            TasteProfileService.instance.personalizedQueries(max: 3),
+        attempt: attempt,
+      );
+      var searches = 0;
+      for (final query in plan) {
+        if (candidates.where(isFresh).length >= 10 || searches >= 3) break;
+        searches++;
         try {
-          final universal = await YoutubeService.instance.searchVideos(
-              'latest Bollywood Pakistani trending songs mix');
+          final results = await YoutubeService.instance.searchVideosPage(
+            query,
+            page: autoNextPageForAttempt(attempt),
+          );
           final seen = candidates.map((c) => c.id).toSet();
-          // Interleave related/universal so neither owns the queue.
-          final blended = <OnlineSearchResult>[];
-          var ui = 0;
-          for (var i = 0; i < candidates.length; i++) {
-            blended.add(candidates[i]);
-            while (ui < universal.length && seen.contains(universal[ui].id)) {
-              ui++;
-            }
-            if (ui < universal.length) blended.add(universal[ui++]);
-          }
-          while (ui < universal.length) {
-            if (!seen.contains(universal[ui].id)) blended.add(universal[ui]);
-            ui++;
-          }
-          candidates = blended;
+          candidates = [
+            ...candidates,
+            ...results.where((r) => !seen.contains(r.id)),
+          ];
         } catch (_) {}
       }
+      // Taste-rank the pool (genre/artist the user actually plays
+      // first); related-to-current keeps a head start via order.
+      candidates = TasteProfileService.instance.rankOnline(candidates);
 
       final unqueuedCandidates = candidates.where((c) {
         if (_queuedOnlineIds.contains(c.id)) return false;
@@ -904,7 +943,7 @@ class AudioPlayerService extends ChangeNotifier {
       final toQueue = pickDiverseArtists(
         unqueuedCandidates,
         artistOf: (c) => c.artist,
-        count: 3,
+        count: 5,
         avoidArtists: {
           seedArtist,
           if (currentTrack != null) currentTrack!.artist,
@@ -933,9 +972,6 @@ class AudioPlayerService extends ChangeNotifier {
         _queuedOnlineIds.add(candidate.id);
         placeholders.add(track);
         await addToQueue(track, dedupeSameSong: true);
-        _currentAutoNextSeedVideoId = candidate.id;
-        _currentAutoNextSeedTitle = candidate.title;
-        _currentAutoNextSeedArtist = candidate.artist;
       }
       debugPrint('AudioPlayerService: auto-next queue visible (${placeholders.length} tracks), resolving streams paced...');
       for (final track in placeholders) {
@@ -972,6 +1008,19 @@ class AudioPlayerService extends ChangeNotifier {
     } finally {
       _isReplenishingAutoNext = false;
       _lastAutoNextReplenishAt = DateTime.now();
+      // Still below buffer (thin pool / resolve failures): retry
+      // soon with the next query/page instead of waiting for a
+      // track change that may be the last song.
+      if (_isAutoNextEnabled) {
+        final curIdx = player.currentIndex ?? 0;
+        final remaining = (currentPlaylist.length - 1) - curIdx;
+        if (remaining < _autoNextBufferTarget) {
+          _autoNextDeferTimer?.cancel();
+          _autoNextDeferTimer = Timer(const Duration(seconds: 25), () {
+            _checkAndReplenishAutoNext();
+          });
+        }
+      }
     }
   }
 
@@ -983,7 +1032,11 @@ class AudioPlayerService extends ChangeNotifier {
         if (!_isReplenishingAutoNext) break;
       }
     } else {
-      await _replenishAutoNextQueue();
+      // Non-stop: keep trying fresh sources/pages until a next
+      // song exists (bounded, calm — each attempt is serial).
+      for (var i = 0; i < 3 && !player.hasNext; i++) {
+        await _replenishAutoNextQueue();
+      }
     }
 
     if (player.hasNext) {
@@ -1011,13 +1064,23 @@ class AudioPlayerService extends ChangeNotifier {
     final hasOnlineTracks = safeTracks.any((t) => t.onlineId != null || (t.filePath != null && t.filePath!.startsWith('http')));
     if (!hasOnlineTracks) {
       stopAutoNext();
-    } else if (safeTracks.length == 1) {
-      final single = safeTracks.first;
-      if (!single.isResolving && single.onlineId != null) {
+    } else {
+      // Any online queue gets non-stop auto-next (not just a single
+      // song): when the picked list runs out, genre-matched songs
+      // keep coming. Seed from the track being started.
+      final startIdx =
+          (initialIndex >= 0 && initialIndex < safeTracks.length)
+              ? initialIndex
+              : 0;
+      final seed = safeTracks[startIdx].onlineId != null
+          ? safeTracks[startIdx]
+          : safeTracks.firstWhere((t) => t.onlineId != null,
+              orElse: () => safeTracks.first);
+      if (!seed.isResolving && seed.onlineId != null) {
         startAutoNextForOnlineTrack(
-          seedTrackId: single.onlineId!,
-          title: single.title,
-          artist: single.artist,
+          seedTrackId: seed.onlineId!,
+          title: seed.title,
+          artist: seed.artist,
         );
       }
     }
@@ -1854,9 +1917,16 @@ class AudioPlayerService extends ChangeNotifier {
   // while a timer was actually running.
   static const _sleepEndKey = 'sm_sleep_end_ms';
   static const _sleepEndOfSongKey = 'sm_sleep_end_of_song';
+  static const _sleepSetKey = 'sm_sleep_set_min';
 
   /// Current sleep-timer state for UI initial values:
   /// null = off, -1s = end of current song, else time remaining.
+  /// The duration the user originally picked (e.g. exactly 30 min),
+  /// so a reopened menu can mark that option selected even though
+  /// the remaining time has ticked below it (29:59 != 30).
+  Duration? get sleepTimerSetDuration =>
+      _sleepEndOfSong ? const Duration(seconds: -1) : _sleepSetDuration;
+
   Duration? get sleepTimerRemaining {
     if (_sleepEndOfSong) return const Duration(seconds: -1);
     final end = _sleepEndTime;
@@ -1873,11 +1943,13 @@ class AudioPlayerService extends ChangeNotifier {
         await prefs.remove(_sleepEndKey);
       } else if (_sleepEndTime != null) {
         await prefs.setBool(_sleepEndOfSongKey, false);
+        await prefs.setInt(_sleepSetKey, _sleepSetDuration?.inMinutes ?? 0);
         await prefs.setInt(
             _sleepEndKey, _sleepEndTime!.millisecondsSinceEpoch);
       } else {
         await prefs.remove(_sleepEndKey);
         await prefs.remove(_sleepEndOfSongKey);
+        await prefs.remove(_sleepSetKey);
       }
     } catch (_) {}
   }
@@ -1900,7 +1972,9 @@ class AudioPlayerService extends ChangeNotifier {
         await prefs.remove(_sleepEndKey);
         return;
       }
-      setSleepTimer(remaining);
+      final setMin = prefs.getInt(_sleepSetKey) ?? 0;
+      setSleepTimer(remaining,
+          setDuration: setMin > 0 ? Duration(minutes: setMin) : null);
     } catch (_) {}
   }
 
@@ -1914,9 +1988,10 @@ class AudioPlayerService extends ChangeNotifier {
     _sleepEndSub = null;
     _sleepEndOfSong = false;
     _sleepEndTime = null;
+    _sleepSetDuration = null;
   }
 
-  void setSleepTimer(Duration duration) {
+  void setSleepTimer(Duration duration, {Duration? setDuration}) {
     _cancelSleepInternals();
     if (duration.inSeconds <= 0) {
       _sleepTimerStreamCtrl.add(null);
@@ -1924,6 +1999,7 @@ class AudioPlayerService extends ChangeNotifier {
       return;
     }
     _sleepEndTime = DateTime.now().add(duration);
+    _sleepSetDuration = setDuration ?? duration;
     _sleepTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       final end = _sleepEndTime;
       if (end == null) return;

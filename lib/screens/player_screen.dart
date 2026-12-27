@@ -1543,6 +1543,17 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
               final activeDuration = snapshot.data;
               final bool isOff = activeDuration == null || activeDuration == Duration.zero;
               final bool isEndOfSong = activeDuration != null && activeDuration.inSeconds == -1;
+              // Selected = the duration originally picked, not the
+              // ticking remaining time (29:59 must still mark
+              // "30 Minutes" selected on reopen).
+              final setMinutes =
+                  AudioPlayerService.instance.sleepTimerSetDuration?.inMinutes;
+              bool isPreset(int m) =>
+                  !isOff && !isEndOfSong && setMinutes == m;
+              final isCustom = !isOff &&
+                  !isEndOfSong &&
+                  setMinutes != null &&
+                  ![10, 20, 30, 45, 60].contains(setMinutes);
 
               return SingleChildScrollView(
                 child: Column(
@@ -1550,7 +1561,13 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                   children: [
                     Padding(
                       padding: const EdgeInsets.only(top: 8, bottom: 16.0),
-                      child: Text('Sleep Timer', style: TextStyle(color: textColor, fontSize: 18, fontFamily: AppTypography.displayFont, fontWeight: FontWeight.bold)),
+                      child: Text(
+                        isOff
+                            ? 'Sleep Timer'
+                            : isEndOfSong
+                                ? 'Sleep Timer — end of song'
+                                : 'Sleep Timer — ${_formatDuration(activeDuration.inMilliseconds)} remaining',
+                        style: TextStyle(color: textColor, fontSize: 18, fontFamily: AppTypography.displayFont, fontWeight: FontWeight.bold)),
                     ),
                     _buildMenuTile(
                       Icons.timer_off_outlined,
@@ -1571,7 +1588,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                         Navigator.pop(context);
                       },
                       isDark: isDark,
-                      isSelected: !isOff && !isEndOfSong && activeDuration.inMinutes == 10,
+                      isSelected: isPreset(10),
                       accentColor: accentColor,
                     ),
                     _buildMenuTile(
@@ -1582,7 +1599,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                         Navigator.pop(context);
                       },
                       isDark: isDark,
-                      isSelected: !isOff && !isEndOfSong && activeDuration.inMinutes == 20,
+                      isSelected: isPreset(20),
                       accentColor: accentColor,
                     ),
                     _buildMenuTile(
@@ -1593,7 +1610,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                         Navigator.pop(context);
                       },
                       isDark: isDark,
-                      isSelected: !isOff && !isEndOfSong && activeDuration.inMinutes == 30,
+                      isSelected: isPreset(30),
                       accentColor: accentColor,
                     ),
                     _buildMenuTile(
@@ -1604,7 +1621,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                         Navigator.pop(context);
                       },
                       isDark: isDark,
-                      isSelected: !isOff && !isEndOfSong && activeDuration.inMinutes == 45,
+                      isSelected: isPreset(45),
                       accentColor: accentColor,
                     ),
                     _buildMenuTile(
@@ -1615,7 +1632,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                         Navigator.pop(context);
                       },
                       isDark: isDark,
-                      isSelected: !isOff && !isEndOfSong && activeDuration.inMinutes == 60,
+                      isSelected: isPreset(60),
                       accentColor: accentColor,
                     ),
                     _buildMenuTile(
@@ -1631,12 +1648,15 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                     ),
                     _buildMenuTile(
                       Icons.tune_rounded,
-                      'Custom Time…',
+                      isCustom
+                          ? 'Custom Time ($setMinutes min set)'
+                          : 'Custom Time…',
                       () {
                         Navigator.pop(context);
                         _showCustomSleepTimerDialog();
                       },
                       isDark: isDark,
+                      isSelected: isCustom,
                       accentColor: accentColor,
                     ),
                     const SizedBox(height: 16),

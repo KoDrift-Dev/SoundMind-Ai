@@ -155,4 +155,31 @@ void main() {
       expect(spread.length, items.length);
     });
   });
+
+  group('non-stop auto-next query plan', () {
+    test('selected genres first, universal fallback always present', () {
+      final plan = buildAutoNextQueryPlan(
+        genreQueries: ['qawali hits', 'punjabi hits'],
+        personalizedQueries: ['atif similar'],
+      );
+      expect(plan.first, 'qawali hits');
+      expect(plan, contains('latest Bollywood Pakistani trending songs mix'));
+      expect(plan.toSet().length, plan.length);
+    });
+    test('attempt rotates genres so queue is not trapped in one', () {
+      final plan = buildAutoNextQueryPlan(
+        genreQueries: ['qawali hits', 'punjabi hits'],
+        attempt: 1,
+      );
+      expect(plan.first, 'punjabi hits');
+    });
+    test('no genre = universal mix, never empty', () {
+      expect(buildAutoNextQueryPlan(), isNotEmpty);
+    });
+    test('deeper pages on later attempts', () {
+      expect(autoNextPageForAttempt(0), 1);
+      expect(autoNextPageForAttempt(1), 2);
+      expect(autoNextPageForAttempt(4), 1);
+    });
+  });
 }
