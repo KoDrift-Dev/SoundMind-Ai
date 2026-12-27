@@ -56,6 +56,21 @@ once. After that, updates install normally.
 
 ## APK size (was ~45 MB)
 
+Which file you look at matters more than any optimization:
+
+| Build | File | Approx size |
+|---|---|---|
+| `--split-per-abi` | `app-arm64-v8a-release.apk` | ~40 MB (send this one) |
+| `--split-per-abi` | `app-armeabi-v7a-release.apk` | ~38 MB (old 32-bit phones) |
+| universal (no split flag) | `app-release.apk` | ~70 MB (both ABIs inside) |
+
+The universal APK is bigger because the native libraries (FFmpeg +
+Flutter engine, the largest part of the app) are packaged twice, once
+per ABI. A ~70 MB `app-release.apk` after optimization is therefore
+not a regression vs the old ~45 MB split APK - compare split-to-split.
+Also delete old APKs in `build/app/outputs/flutter-apk/` before
+checking sizes; stale files from earlier builds sit next to new ones.
+
 Already enabled: R8 minify + resource shrinking. Added in this change:
 
 - Universal release builds only package `armeabi-v7a` + `arm64-v8a`

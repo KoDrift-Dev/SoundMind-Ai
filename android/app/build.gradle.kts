@@ -81,6 +81,12 @@ android {
             // produce one small APK per ABI.
             val splitPerAbi = findProperty("split-per-abi")?.toString()?.toBoolean() ?: false
             if (!splitPerAbi) {
+                // Universal APK: native libs (FFmpeg + Flutter engine) are
+                // packaged for BOTH arm ABIs, so this file is ~70 MB. That is
+                // NOT a size regression vs the ~45 MB split arm64 APK - it is
+                // a different file. For distribution always build
+                // --split-per-abi and send app-arm64-v8a-release.apk.
+                println("NOTE: universal release APK (armeabi-v7a + arm64-v8a) will be ~70 MB. For the small APK build with: flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64  and send app-arm64-v8a-release.apk")
                 ndk {
                     abiFilters += listOf("armeabi-v7a", "arm64-v8a")
                 }
