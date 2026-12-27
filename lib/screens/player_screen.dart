@@ -350,6 +350,25 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
   void _togglePlayback() {
     _closeFlyoutsIfOpen();
     final player = AudioPlayerService.instance.player;
+    // Load error (network or otherwise): the centre button is Retry,
+    // so tapping it reloads the track instead of a dead Play. During
+    // a bot cool period the reload waits for the break to end (the
+    // auto-retry resumes it) — tapping must not hammer the flag.
+    if (!player.playing &&
+        !_currentTrack.isResolving &&
+        _visibleResolutionError(_currentTrack.resolutionError) != null) {
+      final remaining = YoutubeService.instance.botCooldownRemaining;
+      if (remaining != null) {
+        final mins = (remaining.inSeconds / 60).ceil();
+        _showFeedbackToast(
+            'Taking a short break — resumes automatically in about '
+            '$mins ${mins == 1 ? 'minute' : 'minutes'}');
+      } else {
+        _showFeedbackToast('Retrying…');
+      }
+      AudioPlayerService.instance.retryCurrentTrack();
+      return;
+    }
     if (player.playing) {
       player.pause();
     } else {
@@ -4026,7 +4045,12 @@ class _BottomStageState extends State<_BottomStage> {
                                         ),
                                       )
                                     : Icon(
-                                        widget.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                                        // Load error: Retry replaces Play.
+                                        widget.isPlaying
+                                            ? Icons.pause_rounded
+                                            : (widget.resolutionError != null
+                                                ? Icons.refresh_rounded
+                                                : Icons.play_arrow_rounded),
                                         color: Colors.white,
                                         size: 32,
                                       ),

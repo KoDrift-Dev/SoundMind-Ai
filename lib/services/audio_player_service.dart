@@ -55,6 +55,9 @@ class AudioPlayerService extends ChangeNotifier {
   Timer? _coolPeriodRetryTimer;
   int _coolPeriodAutoRetries = 0;
   String? _coolPeriodRetryTrackId;
+  Timer? _errorRetryTimer;
+  int _errorAutoRetries = 0;
+  String? _errorRetryTrackId;
 
   BaseAudioHandler? _audioHandler;
 
@@ -995,6 +998,8 @@ class AudioPlayerService extends ChangeNotifier {
 
   Future<void> loadPlaylist(List<Track> tracks, int initialIndex) async {
     if (tracks.isEmpty) return;
+    // A new selection supersedes any pending error auto-retry.
+    _cancelErrorAutoRetry();
 
     // P5.3 RED TEAM: Strictly filter out any non-music track to guarantee music-only playback
     final safeTracks = tracks.where((t) => t.isMusic).toList();
@@ -1109,7 +1114,8 @@ class AudioPlayerService extends ChangeNotifier {
         playing = await (_recoveryInFlight ?? Future.value(false));
       } catch (e) {
         debugPrint('AudioPlayerService: failed to play hydrated stream: $e');
-        track.resolutionError = 'Failed to load audio stream';
+        track.resolutionError = 'Failed to load audio stream. Tap Retry.';
+        _scheduleErrorAutoRetry(track);
       }
       notifyListeners();
 
@@ -1164,16 +1170,125 @@ class AudioPlayerService extends ChangeNotifier {
       final track = currentPlaylist[idx];
       track.isResolving = false;
       // A break message is only valid while its cooldown is actually
-      // running. If it already expired, store nothing: showing
-      // "Taking a break" with no active break is the stale bug.
+      // running. If it already expired, showing "Taking a break" would
+      // be the stale bug — but the load DID fail, so keep a plain
+      // stream error: the player shows Retry in place of Play and an
+      // auto-retry is scheduled below.
       track.resolutionError =
           (isCoolPeriodError(error) &&
                   YoutubeService.instance.botCooldownRemaining == null)
-              ? null
+              ? 'Stream error. Tap Retry.'
               : error;
       notifyListeners();
-      _scheduleCoolPeriodRetry(track);
+      if (YoutubeService.instance.botCooldownRemaining != null) {
+        _scheduleCoolPeriodRetry(track);
+      } else {
+        _scheduleErrorAutoRetry(track);
+      }
     }
+  }
+
+  /// Backoff before each automatic reload after a load error (network
+  /// or otherwise): attempt 0 → 5s, 1 → 15s, 2 → 30s, then stop and
+  /// leave the manual Retry button. Paced, never a hammer loop.
+  static Duration? errorAutoRetryDelay(int attempt) => switch (attempt) {
+        0 => const Duration(seconds: 5),
+        1 => const Duration(seconds: 15),
+        2 => const Duration(seconds: 30),
+        _ => null,
+      };
+
+  /// After a load error, automatically reload the same track a few
+  /// times with backoff (e.g. net drops for a moment and comes back).
+  /// Only while that track is still current and nothing is playing —
+  /// never hijack whatever the user started meanwhile. Bot cooldown
+  /// errors keep their own cool-period schedule instead.
+  void _scheduleErrorAutoRetry(Track track) {
+    if (track.onlineId == null || track.onlineId!.isEmpty) return;
+    if (track.resolutionError == null) return;
+    if (YoutubeService.instance.botCooldownRemaining != null) return;
+    if (_errorRetryTrackId != track.onlineId) {
+      _errorRetryTrackId = track.onlineId;
+      _errorAutoRetries = 0;
+    }
+    final delay = errorAutoRetryDelay(_errorAutoRetries);
+    _errorRetryTimer?.cancel();
+    if (delay == null) {
+      debugPrint('AudioPlayerService: auto-retry exhausted for '
+          '${track.onlineId}, manual Retry stays');
+      return;
+    }
+    debugPrint('AudioPlayerService: load error, auto-retry '
+        '${_errorAutoRetries + 1} in ${delay.inSeconds}s for '
+        '${track.onlineId}');
+    _errorRetryTimer = Timer(delay, () {
+      final idx = currentPlaylist.indexOf(track);
+      if (idx < 0 || player.playing || track.isResolving) return;
+      if (track.resolutionError == null) return;
+      // User moved on to another track; don't interrupt it.
+      if (_resolvingTrackIndex != idx &&
+          player.currentIndex != null &&
+          player.currentIndex != idx) {
+        return;
+      }
+      _errorAutoRetries++;
+      retryCurrentTrack(manual: false);
+    });
+  }
+
+  void _cancelErrorAutoRetry({bool resetCount = false}) {
+    _errorRetryTimer?.cancel();
+    _errorRetryTimer = null;
+    if (resetCount) {
+      _errorAutoRetries = 0;
+      _errorRetryTrackId = null;
+    }
+  }
+
+  /// Reloads the current online track after a load error — wired to
+  /// the Retry button that replaces Play on the player, and to the
+  /// auto-retry timer. During a bot cooldown it does NOT hit the
+  /// network (that deepens the flag); the cool-period auto-retry
+  /// already resumes the track when the break ends. Returns false
+  /// when no reload was attempted.
+  Future<bool> retryCurrentTrack({bool manual = true}) async {
+    final track = currentTrack;
+    if (track == null ||
+        track.onlineId == null ||
+        track.onlineId!.isEmpty ||
+        track.isResolving ||
+        player.playing) {
+      return false;
+    }
+    final idx = currentPlaylist.indexOf(track);
+    if (idx < 0) return false;
+    if (YoutubeService.instance.botCooldownRemaining != null) {
+      _scheduleCoolPeriodRetry(track);
+      return false;
+    }
+    _cancelErrorAutoRetry(resetCount: manual);
+    if (manual) _errorRetryTrackId = track.onlineId;
+    track.isResolving = true;
+    track.resolutionError = null;
+    _resolvingTrackIndex = idx;
+    notifyListeners();
+    try {
+      final url =
+          await YoutubeService.instance.getAudioStreamUrl(track.onlineId!);
+      if (url != null && url.isNotEmpty) {
+        _cancelErrorAutoRetry(resetCount: true);
+        await hydratePendingTrack(url);
+      } else {
+        markPendingTrackFailed(
+            YoutubeService.instance.lastStreamFailureMessage ??
+                'Could not stream this track. Tap Retry.');
+      }
+    } catch (e) {
+      debugPrint('AudioPlayerService: retry resolve failed: $e');
+      markPendingTrackFailed(
+          'Failed to load stream. Check your connection and retry.');
+    }
+    return true;
   }
 
   /// Cool period (YouTube temporarily limiting this connection): instead
@@ -1209,10 +1324,21 @@ class AudioPlayerService extends ChangeNotifier {
       }
       final idx = currentPlaylist.indexOf(track);
       if (!canRetry || idx < 0 || player.playing) {
-        // Break is over and we are not retrying (retries done, track
-        // gone, or user is playing something else): clear the stale
-        // break wording instead of leaving it on screen.
-        clearStaleCoolPeriodErrors();
+        if (idx >= 0 &&
+            !player.playing &&
+            (_resolvingTrackIndex == idx ||
+                player.currentIndex == null ||
+                player.currentIndex == idx)) {
+          // Break over, auto-retries done, track still current and
+          // silent: drop the break wording but keep a plain stream
+          // error so the player shows Retry instead of a dead Play.
+          track.resolutionError = 'Stream error. Tap Retry.';
+          notifyListeners();
+        } else {
+          // Track gone, or user is playing something else: clear the
+          // stale break wording instead of leaving it on screen.
+          clearStaleCoolPeriodErrors();
+        }
         return;
       }
       // User moved on to something else; don't interrupt it, and don't
@@ -1534,6 +1660,7 @@ class AudioPlayerService extends ChangeNotifier {
   /// stops the Android foreground service, and dismisses the media notification.
   Future<void> stopAndReset() async {
     stopAutoNext();
+    _cancelErrorAutoRetry(resetCount: true);
     currentPlaylist.clear();
     testTrackOverride = null;
     _resolvingTrackIndex = null;
@@ -1649,7 +1776,11 @@ class AudioPlayerService extends ChangeNotifier {
             ? YoutubeService.coolPeriodMessage(remaining)
             : 'Stream failed to play (403 or network error). Tap Retry.';
         notifyListeners();
-        if (remaining != null) _scheduleCoolPeriodRetry(failedTrack);
+        if (remaining != null) {
+          _scheduleCoolPeriodRetry(failedTrack);
+        } else {
+          _scheduleErrorAutoRetry(failedTrack);
+        }
         return false;
       }
     }
