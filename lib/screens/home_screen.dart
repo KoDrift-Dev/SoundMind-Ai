@@ -811,7 +811,8 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
-  Future<void> _loadOnlineFeedPool({bool fastRefresh = false}) async {
+  Future<void> _loadOnlineFeedPool(
+      {bool fastRefresh = false, Completer<void>? firstPublish}) async {
     // One feed load at a time; pull-to-refresh supersedes in-flight.
     if (_isLoadingFeed && !fastRefresh) return;
     final generation = ++_feedGeneration;
@@ -913,6 +914,9 @@ class _HomeScreenState extends State<HomeScreen>
           _yourMusicOnlinePool = slices[3];
           _onlineFeedPool = partial.take(80).toList();
         });
+        if (firstPublish != null && !firstPublish.isCompleted) {
+          firstPublish.complete();
+        }
       }
 
       // Candidate generation: one pool per genre in the window.
@@ -1036,6 +1040,9 @@ class _HomeScreenState extends State<HomeScreen>
     } catch (e, st) {
       debugPrint('HomeScreen: _loadOnlineFeedPool error: $e\n$st');
     } finally {
+      if (firstPublish != null && !firstPublish.isCompleted) {
+        firstPublish.complete();
+      }
       if (generation == _feedGeneration) {
         _isLoadingFeed = false;
         if (mounted) setState(() {});
@@ -1504,7 +1511,7 @@ class _HomeScreenState extends State<HomeScreen>
         final pools = <String, List<OnlineSearchResult>>{};
         for (var i = 0; i < window.length; i++) {
           pools[window[i]] = await _fetchGenrePool(window[i],
-              rotation: _singlesRotation + i, forceRefresh: refresh);
+              rotation: _singlesRotation + i);
           if (!mounted || genreAtStart != _selectedSinglesGenre) return;
         }
         fresh = interleaveGenrePools(
@@ -1530,7 +1537,7 @@ class _HomeScreenState extends State<HomeScreen>
           final results = await _fetchGenrePool(genreAtStart,
               rotation: _singlesRotation + attempt,
               page: page,
-              forceRefresh: refresh && attempt == 0);
+              );
           if (!mounted || genreAtStart != _selectedSinglesGenre) return;
           for (final t in results) {
             if (ids.add(t.id)) collected.add(t);
@@ -2025,22 +2032,27 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Future<void> _handlePullToRefresh() async {
-    final onlinePoolFuture = _loadOnlineFeedPool(fastRefresh: true);
+    // Spinner ends as soon as the first fresh genre pool publishes
+    // (new music on screen); the rest of the mix keeps loading in
+    // the background. Awaiting the whole load kept the spinner for
+    // minutes on slow networks (user 27 Dec).
+    final firstPublish = Completer<void>();
+    unawaited(_loadOnlineFeedPool(
+        fastRefresh: true, firstPublish: firstPublish));
+    final firstNewMusic = firstPublish.future
+        .timeout(const Duration(seconds: 12), onTimeout: () {});
     if (_selectedTabIndex == 1) {
-      // Offline tab pull-to-refresh: only scan if MediaStore has new songs.
       await Future.wait([
         _refreshLocalIfNewSongs(),
-        onlinePoolFuture,
+        firstNewMusic,
       ]);
     } else if (_selectedTabIndex == 2) {
-      await Future.wait([
-        onlinePoolFuture,
-        _loadSingles(refresh: true),
-      ]);
+      unawaited(_loadSingles(refresh: true));
+      await firstNewMusic;
       unawaited(_loadTopTracks());
       unawaited(_loadMixes());
     } else {
-      await onlinePoolFuture;
+      await firstNewMusic;
     }
   }
 

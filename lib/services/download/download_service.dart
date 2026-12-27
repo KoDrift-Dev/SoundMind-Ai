@@ -548,12 +548,15 @@ class DownloadService {
         task.totalBytes = expectedTotal;
       }
 
-      // 3. Chunked Range download (512 KB bounded ranges, like the
-      // playback proxy). One open-ended GET hits YouTube's ~1 MB cap.
+      // 3. Chunked Range download (2 MB bounded ranges). 512 KB
+      // chunks meant ~9 serial requests for one song plus a UI +
+      // notification update per network chunk — download felt stuck
+      // (user 27 Dec). Still bounded ranges, never open-ended.
       raf = await tempFile.open(
           mode: startByte > 0 ? FileMode.append : FileMode.write);
       task.bytesDownloaded = startByte;
-      const chunkSize = 524288;
+      const chunkSize = 2097152;
+      var lastNotifyAt = DateTime.now();
       var offset = startByte;
       while (!cancelToken.isCancelled) {
         if (expectedTotal != null && expectedTotal > 0 && offset >= expectedTotal) {
@@ -571,10 +574,12 @@ class DownloadService {
             },
             responseType: ResponseType.stream,
             validateStatus: (status) =>
-                status != null && (status == 200 || status == 206),
+                status != null &&
+                (status == 200 || status == 206 || status == 416),
           ),
           cancelToken: cancelToken,
         );
+        if (response.statusCode == 416) break; // offset past EOF: done
         if (response.statusCode == 200 && offset > 0) {
           // Server ignored Range: cannot append safely.
           throw Exception('Server ignored range request');
@@ -589,12 +594,20 @@ class DownloadService {
             task.progress =
                 (task.bytesDownloaded / task.totalBytes!).clamp(0.0, 1.0);
           }
-          _notify(task);
+          // Throttle UI/notification updates: per-chunk notify spammed
+          // the platform notification channel and slowed the download.
+          final now = DateTime.now();
+          if (now.difference(lastNotifyAt).inMilliseconds >= 250) {
+            lastNotifyAt = now;
+            _notify(task);
+          }
           _maybeSaveProgress();
         }
+        _notify(task);
         if (received == 0) break;
         offset += received;
-        if (expectedTotal == null && received < chunkSize) break;
+        // Unknown total: keep going until an empty/416 response; a
+        // short chunk can just be a server-side cap, not EOF.
       }
 
       await raf.close();
