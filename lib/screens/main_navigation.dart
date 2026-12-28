@@ -37,7 +37,9 @@ class MainNavigation extends StatefulWidget {
     if (state != null) {
       state.navigateToLibraryDownloads(subTab: subTab);
     } else {
-      debugPrint('MainNavigation: state is null, cannot navigate to library downloads');
+      debugPrint(
+        'MainNavigation: state is null, cannot navigate to library downloads',
+      );
     }
   }
 
@@ -96,6 +98,48 @@ class MainNavigationState extends State<MainNavigation>
   }
 
   List<Track> _deviceLibrary = [];
+
+  /// One key per main page so opening a page can reset its scroll
+  /// to the top (user 28 Dec: new section/page top se show ho,
+  /// chahe pichla page top/middle/bottom kahin bhi ho). IndexedStack
+  /// keeps every page alive, so without this each page reopened at
+  /// its old scroll position.
+  final List<GlobalKey> _pageKeys = List.generate(5, (_) => GlobalKey());
+
+  void _scrollPageToTop(int index) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = _pageKeys[index].currentContext;
+      if (context == null) return;
+      void visit(Element element) {
+        if (element is StatefulElement && element.state is ScrollableState) {
+          final position = (element.state as ScrollableState).position;
+          if (position.axis == Axis.vertical &&
+              position.pixels != position.minScrollExtent) {
+            position.jumpTo(position.minScrollExtent);
+          }
+        }
+        element.visitChildren(visit);
+      }
+
+      (context as Element).visitChildren(visit);
+    });
+  }
+
+  void _openPage(int index) {
+    if (_currentIndex == index) {
+      _scrollPageToTop(index);
+      return;
+    }
+    setState(() {
+      if (index == AppNavigation.playerTab &&
+          _currentIndex != AppNavigation.playerTab) {
+        _previousIndex = _currentIndex;
+      }
+      _currentIndex = index;
+    });
+    _scrollPageToTop(index);
+  }
+
   String? _libraryCategory;
 
   @override
@@ -143,7 +187,6 @@ class MainNavigationState extends State<MainNavigation>
     }
   }
 
-
   void playTrack(List<Track> playlist, int index) {
     AudioPlayerService.instance.loadPlaylist(playlist, index);
     setState(() {
@@ -173,10 +216,12 @@ class MainNavigationState extends State<MainNavigation>
       _previousIndex = _currentIndex;
       _currentIndex = AppNavigation.libraryTab;
     });
+    _scrollPageToTop(AppNavigation.libraryTab);
 
     void trySwitch() {
       final collections =
-          AiCollectionsScreen.globalKey.currentState ?? AiCollectionsScreenState.instance;
+          AiCollectionsScreen.globalKey.currentState ??
+          AiCollectionsScreenState.instance;
       collections?.switchToDownloadTab(subTab: subTab);
     }
 
@@ -194,7 +239,6 @@ class MainNavigationState extends State<MainNavigation>
     // Apply system UI overlay
     SystemChrome.setSystemUIOverlayStyle(SoundMindTheme.overlayStyle(isDark));
 
-
     final List<Widget> screens = [
       HomeScreen(
         accentColor: accentColor,
@@ -206,11 +250,13 @@ class MainNavigationState extends State<MainNavigation>
             _libraryCategory = category;
             _currentIndex = AppNavigation.libraryTab;
           });
+          _scrollPageToTop(AppNavigation.libraryTab);
         },
         onNavigateToSearch: () {
           setState(() {
             _currentIndex = AppNavigation.searchTab;
           });
+          _scrollPageToTop(AppNavigation.searchTab);
         },
       ),
       SearchScreen(
@@ -245,7 +291,9 @@ class MainNavigationState extends State<MainNavigation>
         extendBody: true,
         // Solid bg: transparent scaffold flashed black for a frame
         // when the bubble dismiss rebuilt the tree.
-        backgroundColor: isDark ? const Color(0xFF020712) : const Color(0xFFF1F5F9),
+        backgroundColor: isDark
+            ? const Color(0xFF020712)
+            : const Color(0xFFF1F5F9),
         body: Stack(
           children: [
             // Ambient background — base layer
@@ -264,12 +312,17 @@ class MainNavigationState extends State<MainNavigation>
             Positioned.fill(
               child: IndexedStack(
                 index: _currentIndex,
-                children: screens,
+                children: [
+                  for (var i = 0; i < screens.length; i++)
+                    KeyedSubtree(key: _pageKeys[i], child: screens[i]),
+                ],
               ),
             ),
 
             // Floating Circle Bubble when mini player is collapsed
-            if (_isMiniPlayerFloating && !_playbackDismissed && _currentIndex != AppNavigation.playerTab)
+            if (_isMiniPlayerFloating &&
+                !_playbackDismissed &&
+                _currentIndex != AppNavigation.playerTab)
               FloatingMusicBubble(
                 accentColor: accentColor,
                 onOpenPlayer: () {
@@ -296,7 +349,9 @@ class MainNavigationState extends State<MainNavigation>
             mainAxisSize: MainAxisSize.min,
             children: [
               // Mini player above nav (hidden when in floating mode)
-              if (_currentIndex != AppNavigation.playerTab && !_isMiniPlayerFloating && !_playbackDismissed)
+              if (_currentIndex != AppNavigation.playerTab &&
+                  !_isMiniPlayerFloating &&
+                  !_playbackDismissed)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: MiniPlayer(
@@ -325,13 +380,7 @@ class MainNavigationState extends State<MainNavigation>
                 isThemeOne: isDark,
                 onTabSelected: (index) {
                   HapticFeedback.selectionClick();
-                  setState(() {
-                    if (index == AppNavigation.playerTab &&
-                        _currentIndex != AppNavigation.playerTab) {
-                      _previousIndex = _currentIndex;
-                    }
-                    _currentIndex = index;
-                  });
+                  _openPage(index);
                 },
               ),
             ],
@@ -341,7 +390,6 @@ class MainNavigationState extends State<MainNavigation>
     );
   }
 }
-
 
 // ──────────────────────── Bottom Nav ────────────────────────
 
@@ -372,8 +420,8 @@ class _BottomNav extends StatelessWidget {
     final effectiveAccent = isThemeOne
         ? accentColor
         : (accentColor == const Color(0xFF38BDF8)
-            ? const Color(0xFF0284C7)
-            : accentColor);
+              ? const Color(0xFF0284C7)
+              : accentColor);
 
     return Padding(
       padding: AppSpacing.bottomNavOuter,
@@ -480,7 +528,11 @@ class _NavTab extends StatelessWidget {
               ? const LinearGradient(
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
-                  colors: [Color(0xFF6D5DFC), Color(0xFF8B5CF6), Color(0xFFEC4899)],
+                  colors: [
+                    Color(0xFF6D5DFC),
+                    Color(0xFF8B5CF6),
+                    Color(0xFFEC4899),
+                  ],
                 )
               : null,
           color: isSelected ? null : Colors.transparent,
@@ -496,7 +548,9 @@ class _NavTab extends StatelessWidget {
               : null,
           border: isSelected
               ? Border.all(
-                  color: accentColor.withValues(alpha: isThemeOne ? 0.45 : 0.35),
+                  color: accentColor.withValues(
+                    alpha: isThemeOne ? 0.45 : 0.35,
+                  ),
                   width: 1,
                 )
               : null,

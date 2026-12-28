@@ -14,6 +14,7 @@ import '../services/youtube_service.dart';
 import '../utils/duration_formatter.dart';
 import 'track_artwork.dart';
 import '../services/download/online_download_helper.dart';
+import '../services/hidden_tracks_service.dart';
 
 /// Represents a single action within the forward-compatible track options menu.
 /// Adding new actions (e.g. Download) in the future requires adding a single item
@@ -88,6 +89,11 @@ class _TrackActionMenuState extends State<TrackActionMenu> {
     return t.isOnlineTrack;
   }
 
+  /// Source tag: online cloud = sky blue, offline/device = purple,
+  /// so the two never look alike (user 28 Dec).
+  Color get _tagColor =>
+      isOnline ? const Color(0xFF38BDF8) : const Color(0xFF8B5CF6);
+
   String get title =>
       widget.onlineTrack?.title ?? widget.localTrack?.title ?? 'Unknown Track';
   String get artist =>
@@ -114,7 +120,9 @@ class _TrackActionMenuState extends State<TrackActionMenu> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final themeAccent = isOnline ? OnlineTheme.accent(isDark) : widget.accentColor;
+    final themeAccent = isOnline
+        ? OnlineTheme.accent(isDark)
+        : widget.accentColor;
 
     // ── Forward-Compatible Actions Array ──
     final actions = <TrackMenuAction>[
@@ -145,6 +153,13 @@ class _TrackActionMenuState extends State<TrackActionMenu> {
           iconColor: themeAccent,
           onExecute: (ctx) => _handleDownload(ctx, themeAccent),
         ),
+      TrackMenuAction(
+        id: 'not_interested',
+        label: 'Not Interested',
+        icon: Icons.visibility_off_rounded,
+        iconColor: const Color(0xFFF43F5E),
+        onExecute: (ctx) => _handleHide(ctx),
+      ),
       TrackMenuAction(
         id: 'share',
         label: 'Share',
@@ -215,7 +230,9 @@ class _TrackActionMenuState extends State<TrackActionMenu> {
                       style: TextStyle(
                         fontFamily: AppTypography.uiFont,
                         fontSize: 13,
-                        color: isDark ? Colors.white60 : const Color(0xFF64748B),
+                        color: isDark
+                            ? Colors.white60
+                            : const Color(0xFF64748B),
                       ),
                     ),
                   ],
@@ -226,10 +243,10 @@ class _TrackActionMenuState extends State<TrackActionMenu> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
-                  color: themeAccent.withValues(alpha: isDark ? 0.20 : 0.12),
+                  color: _tagColor.withValues(alpha: isDark ? 0.20 : 0.12),
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(
-                    color: themeAccent.withValues(alpha: 0.4),
+                    color: _tagColor.withValues(alpha: 0.4),
                     width: 1,
                   ),
                 ),
@@ -237,9 +254,11 @@ class _TrackActionMenuState extends State<TrackActionMenu> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      isOnline ? Icons.cloud_rounded : Icons.phone_android_rounded,
+                      isOnline
+                          ? Icons.cloud_rounded
+                          : Icons.phone_android_rounded,
                       size: 13,
-                      color: themeAccent,
+                      color: _tagColor,
                     ),
                     const SizedBox(width: 4),
                     Text(
@@ -258,15 +277,15 @@ class _TrackActionMenuState extends State<TrackActionMenu> {
           ),
 
           const SizedBox(height: 16),
-          Divider(
-            height: 1,
-            color: isDark ? Colors.white12 : Colors.black12,
-          ),
+          Divider(height: 1, color: isDark ? Colors.white12 : Colors.black12),
           const SizedBox(height: 8),
 
           // Actions List
-          ...actions.where((a) => a.isVisible).map(
-                (action) => _buildActionTile(context, action, isDark, themeAccent),
+          ...actions
+              .where((a) => a.isVisible)
+              .map(
+                (action) =>
+                    _buildActionTile(context, action, isDark, themeAccent),
               ),
         ],
       ),
@@ -336,7 +355,8 @@ class _TrackActionMenuState extends State<TrackActionMenu> {
               child: Icon(
                 action.icon,
                 size: 18,
-                color: action.iconColor ??
+                color:
+                    action.iconColor ??
                     (isDark ? Colors.white : const Color(0xFF0F172A)),
               ),
             ),
@@ -378,10 +398,15 @@ class _TrackActionMenuState extends State<TrackActionMenu> {
   }
 
   Future<void> _handleAddToQueue(
-      BuildContext context, Color themeAccent) async {
+    BuildContext context,
+    Color themeAccent,
+  ) async {
     final messenger = ScaffoldMessenger.of(context);
-    final trackToAdd =
-        await _resolveTrackForQueue(context, messenger, themeAccent);
+    final trackToAdd = await _resolveTrackForQueue(
+      context,
+      messenger,
+      themeAccent,
+    );
     if (trackToAdd != null) {
       final success = await AudioPlayerService.instance.addToQueue(trackToAdd);
       if (success) {
@@ -416,8 +441,9 @@ class _TrackActionMenuState extends State<TrackActionMenu> {
     if (widget.onlineTrack != null) {
       messenger.showSnackBar(
         SnackBar(
-          content:
-              Text('Resolving audio stream for "${widget.onlineTrack!.title}"...'),
+          content: Text(
+            'Resolving audio stream for "${widget.onlineTrack!.title}"...',
+          ),
           duration: const Duration(seconds: 2),
           backgroundColor: themeAccent,
         ),
@@ -460,6 +486,21 @@ class _TrackActionMenuState extends State<TrackActionMenu> {
     return null;
   }
 
+  Future<void> _handleHide(BuildContext context) async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (widget.onlineTrack != null) {
+      await HiddenTracksService.instance.hideOnline(widget.onlineTrack!);
+    } else if (widget.localTrack != null) {
+      await HiddenTracksService.instance.hideLocal(widget.localTrack!);
+    }
+    messenger?.showSnackBar(
+      const SnackBar(
+        content: Text("Hidden — this song won't show in your feed again."),
+        duration: Duration(seconds: 2),
+      ),
+    );
+  }
+
   Future<void> _handleShare(BuildContext context) async {
     try {
       if (isOnline && widget.onlineTrack != null) {
@@ -478,8 +519,9 @@ class _TrackActionMenuState extends State<TrackActionMenu> {
             !widget.localTrack!.filePath!.startsWith('http')) {
           final file = File(widget.localTrack!.filePath!);
           if (await file.exists()) {
-            await Share.shareXFiles([XFile(widget.localTrack!.filePath!)],
-                text: text);
+            await Share.shareXFiles([
+              XFile(widget.localTrack!.filePath!),
+            ], text: text);
             return;
           }
         }
@@ -498,7 +540,9 @@ class _TrackActionMenuState extends State<TrackActionMenu> {
   }
 
   Future<void> _handleToggleFavorite(
-      BuildContext context, bool currentFav) async {
+    BuildContext context,
+    bool currentFav,
+  ) async {
     try {
       if (widget.localTrack != null) {
         await AudioPlayerService.instance.toggleFavorite(widget.localTrack!);

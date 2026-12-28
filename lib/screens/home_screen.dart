@@ -31,6 +31,7 @@ import '../services/queue_mix.dart';
 import '../services/audio_player_service.dart';
 import '../services/taste_profile_service.dart';
 import '../services/feed_mix.dart';
+import '../services/hidden_tracks_service.dart';
 import '../utils/duration_formatter.dart';
 import '../widgets/online_section_error_widget.dart';
 import '../widgets/track_action_menu.dart';
@@ -86,6 +87,28 @@ String _onlineUniqueKey(OnlineSearchResult o) => 'online_${o.id}';
 /// Offline source tag colour — purple, as it was before (user
 /// 27 Dec: black/white badge, "purple color mai waisa kro").
 const Color _offlineTagPurple = Color(0xFF8B5CF6);
+
+/// Online cloud tag colour — sky blue, clearly different from the
+/// offline purple tag (user 28 Dec: online cloud tag ka color
+/// offline ke tag se alag karo; both were purple shades before).
+const Color _onlineCloudTag = Color(0xFF38BDF8);
+const Color _onlineCloudTagIcon = Color(0xFF7DD3FC);
+
+/// Per-section icon themes (user 28 Dec: trending/popular/mixes har
+/// section ka different color theme). Deep muted tones, one per
+/// section, applied to the section icon + its action pill only.
+const Color _sectionForYou = Color(0xFF8B5CF6);
+const Color _sectionTrending = Color(0xFFF97316);
+const Color _sectionPopular = Color(0xFFEC4899);
+const Color _sectionNewReleases = Color(0xFF14B8A6);
+const Color _sectionJumpBack = Color(0xFFF59E0B);
+const Color _sectionYourMusic = Color(0xFF22C55E);
+const Color _sectionBecause = Color(0xFFF43F5E);
+const Color _sectionTopGenre = Color(0xFFEAB308);
+const Color _sectionRecordings = Color(0xFF64748B);
+const Color _sectionMoreForYou = Color(0xFF6366F1);
+const Color _sectionMixes = Color(0xFFD946EF);
+const Color _sectionSingles = Color(0xFF0EA5E9);
 
 /// Deduplicated interleaved section builder.
 /// Respects [alreadyShown] to guarantee zero duplicate songs across For You sections,
@@ -597,7 +620,12 @@ class _HomeScreenState extends State<HomeScreen>
   int _moreForYouEmptyStreak = 0;
   bool _moreForYouRetryScheduled = false;
   int _feedGeneration = 0;
-  bool _isLoadingFeed = true;
+  // Must start false: _loadOnlineFeedPool's one-at-a-time guard
+  // returns early while this is true, so starting true silently
+  // skipped the FIRST load on app open and online only arrived
+  // after a manual refresh (user 28 Dec: first open home empty,
+  // online within secs show ho). The load sets it true itself.
+  bool _isLoadingFeed = false;
   int _feedQueryRotation = 0;
   final YoutubeService _youtubeService = YoutubeService();
 
@@ -685,6 +713,14 @@ class _HomeScreenState extends State<HomeScreen>
       }
     });
 
+    // Online FIRST, before scan/library work: on first open the
+    // library scan runs in the background and home must show online
+    // music within seconds, not sit empty; when the scan lands the
+    // repository listener rebuilds sections as online+offline mix
+    // with no manual refresh (user 28 Dec).
+    HiddenTracksService.instance.addListener(_onHiddenTracksChanged);
+    HiddenTracksService.instance.ensureLoaded();
+    _loadOnlineFeedPool();
     _checkFirstRunAndScan();
     _processDeviceData();
     _loadRecommendations();
@@ -692,7 +728,6 @@ class _HomeScreenState extends State<HomeScreen>
     AudioRepository.instance.addListener(_onRepositoryUpdated);
     NotificationService.instance
         .add('System Ready', 'Neural mapping sequence complete.', type: 'system');
-    _loadOnlineFeedPool();
     _loadTopTracks();
     // Online tab mixes/singles load on first tab open (priority), NOT
     // preloaded here: searches run one-at-a-time through a single slot,
@@ -778,6 +813,35 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
+  void _onHiddenTracksChanged() {
+    if (!mounted) return;
+    // A hide from any 3-dot menu removes the song from every home
+    // section immediately, and local pools rebuild without it.
+    setState(() {
+      _featuredOnlinePool =
+          HiddenTracksService.instance.filterOnline(_featuredOnlinePool);
+      _popularOnlinePool =
+          HiddenTracksService.instance.filterOnline(_popularOnlinePool);
+      _newReleasesPool =
+          HiddenTracksService.instance.filterOnline(_newReleasesPool);
+      _yourMusicOnlinePool =
+          HiddenTracksService.instance.filterOnline(_yourMusicOnlinePool);
+      _onlineFeedPool =
+          HiddenTracksService.instance.filterOnline(_onlineFeedPool);
+      _becausePool = HiddenTracksService.instance.filterOnline(_becausePool);
+      _topGenrePool =
+          HiddenTracksService.instance.filterOnline(_topGenrePool);
+      _moreForYouPool =
+          HiddenTracksService.instance.filterOnline(_moreForYouPool);
+      _singles = HiddenTracksService.instance.filterOnline(_singles);
+      _trendingExtra =
+          HiddenTracksService.instance.filterOnline(_trendingExtra);
+      _recentlyPlayed =
+          HiddenTracksService.instance.filterLocal(_recentlyPlayed);
+      _processDeviceData();
+    });
+  }
+
   void _onRepositoryUpdated() {
     _loadRecommendations();
     _loadRecentlyPlayed();
@@ -796,6 +860,7 @@ class _HomeScreenState extends State<HomeScreen>
     _scanProgressSub?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     AudioRepository.instance.removeListener(_onRepositoryUpdated);
+    HiddenTracksService.instance.removeListener(_onHiddenTracksChanged);
     _feedScrolling.dispose();
     _feedTopFade.dispose();
     _homeScrollController.dispose();
@@ -897,7 +962,8 @@ class _HomeScreenState extends State<HomeScreen>
         ];
       }
 
-      List<OnlineSearchResult> buildMaster() => interleaveGenrePools(
+      List<OnlineSearchResult> buildMaster() =>
+          HiddenTracksService.instance.filterOnline(interleaveGenrePools(
             poolsByGenre: pools,
             genreOrder: window,
             idOf: (t) => t.id,
@@ -906,7 +972,7 @@ class _HomeScreenState extends State<HomeScreen>
             seenIds: seenIds,
             limit: 120,
             minKeep: 36,
-          );
+          ));
 
       // Publish sections as soon as ANY genre pool lands. Waiting for
       // every serial search (4 genres, 8 on a thin refresh) left Home
@@ -1018,7 +1084,7 @@ class _HomeScreenState extends State<HomeScreen>
       if (!mounted || generation != _feedGeneration) return;
       setState(() {
         var seedArtistCount = 0;
-        _becausePool = dedupeSameSongs(
+        _becausePool = HiddenTracksService.instance.filterOnline(dedupeSameSongs(
           _suppressRecentVariants(taste.rankOnline(becauseResults)),
           titleOf: (t) => t.title,
           artistOf: (t) => t.artist,
@@ -1028,7 +1094,7 @@ class _HomeScreenState extends State<HomeScreen>
             return ++seedArtistCount <= 3;
           }
           return true;
-        }).take(24).toList();
+        }).take(24).toList());
         _becauseArtist = _becausePool.isEmpty ? null : becauseArtist;
         var topPool = dedupeSameSongs(
           _suppressRecentVariants(taste.rankOnline(
@@ -1043,7 +1109,8 @@ class _HomeScreenState extends State<HomeScreen>
             artistOf: (t) => t.artist,
           );
         }
-        _topGenrePool = topPool.take(24).toList();
+        _topGenrePool =
+            HiddenTracksService.instance.filterOnline(topPool.take(24).toList());
         _topGenreLabel = _topGenrePool.isEmpty ? null : topGenre;
       });
       }());
@@ -1142,7 +1209,8 @@ class _HomeScreenState extends State<HomeScreen>
         if (fresh.isNotEmpty) {
           addedAny = true;
           _moreForYouEmptyStreak = 0;
-          setState(() => _moreForYouPool = [..._moreForYouPool, ...fresh]);
+          setState(() => _moreForYouPool = HiddenTracksService.instance
+              .filterOnline([..._moreForYouPool, ...fresh]));
           break;
         }
         await Future.delayed(const Duration(milliseconds: 600));
@@ -1432,7 +1500,7 @@ class _HomeScreenState extends State<HomeScreen>
           loaded.add(_OnlineMix(
             genre: seed.label,
             title: 'Mix - $shortTitle',
-            tracks: mixTracks,
+            tracks: HiddenTracksService.instance.filterOnline(mixTracks),
             isRadio: true,
           ));
           if (mounted) setState(() => _mixes = List.of(loaded));
@@ -1567,7 +1635,7 @@ class _HomeScreenState extends State<HomeScreen>
 
       if (!mounted || genreAtStart != _selectedSinglesGenre) return;
       setState(() {
-        _singles = fresh;
+        _singles = HiddenTracksService.instance.filterOnline(fresh);
         _isSinglesLoading = false;
         _singlesPage = 1;
       });
@@ -1630,7 +1698,8 @@ class _HomeScreenState extends State<HomeScreen>
           ],
         );
         if (filtered.isNotEmpty) {
-          setState(() => _trendingExtra = [..._trendingExtra, ...filtered]);
+          setState(() => _trendingExtra = HiddenTracksService.instance
+              .filterOnline([..._trendingExtra, ...filtered]));
           break;
         }
         await Future.delayed(const Duration(milliseconds: 800));
@@ -1769,7 +1838,7 @@ class _HomeScreenState extends State<HomeScreen>
           avoidTitles: _singles.reversed.take(60).map((t) => t.title).toList(),
         );
         setState(() {
-          _singles.addAll(filtered);
+          _singles.addAll(HiddenTracksService.instance.filterOnline(filtered));
           _singlesPage = page;
         });
         if (filtered.isNotEmpty) break;
@@ -1928,7 +1997,15 @@ class _HomeScreenState extends State<HomeScreen>
       final recs =
           await LocalRecommendationService.instance.generateRecommendations();
       if (mounted) {
-        setState(() => _recommendations = recs);
+        setState(() => _recommendations = RecommendationBatch(
+              dailyMix: HiddenTracksService.instance.filterLocal(recs.dailyMix),
+              forgottenGems:
+                  HiddenTracksService.instance.filterLocal(recs.forgottenGems),
+              heavyRotation:
+                  HiddenTracksService.instance.filterLocal(recs.heavyRotation),
+              topGenres: recs.topGenres,
+              topArtists: recs.topArtists,
+            ));
         if (recs.heavyRotation.isNotEmpty) {
           final top = recs.heavyRotation.first;
           NotificationService.instance.addRecommendation(
@@ -1944,7 +2021,10 @@ class _HomeScreenState extends State<HomeScreen>
   Future<void> _loadRecentlyPlayed() async {
     try {
       final recents = await AudioRepository.instance.getRecentlyPlayed(limit: 15);
-      if (mounted) setState(() => _recentlyPlayed = recents);
+      if (mounted) {
+        setState(() => _recentlyPlayed =
+            HiddenTracksService.instance.filterLocal(recents));
+      }
     } catch (_) {}
   }
 
@@ -2120,7 +2200,7 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   void _processDeviceData() {
-    final tracks = _activeTracks;
+    final tracks = HiddenTracksService.instance.filterLocal(_activeTracks);
     _groupedCollections.clear();
 
     final List<Track> shortAudio = [];
@@ -2197,7 +2277,8 @@ class _HomeScreenState extends State<HomeScreen>
 
   void _updateCategoryData() {
     if (_selectedCategory == AppStrings.allCategory) {
-      _filteredTracks = _activeTracks
+      _filteredTracks = HiddenTracksService.instance
+          .filterLocal(_activeTracks)
           .where((t) =>
               t.title.replaceAll(RegExp(r'[^0-9]'), '').length < 5)
           .toList();
@@ -2220,8 +2301,17 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
+  void _scrollHomeToTop() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_homeScrollController.hasClients) {
+        _homeScrollController.jumpTo(0);
+      }
+    });
+  }
+
   void _setCategory(String category) {
     if (_selectedCategory == category) return;
+    _scrollHomeToTop();
     setState(() {
       _selectedCategory = category;
       _offlineYourMusicVisible = _offlineYourMusicPageSize;
@@ -2308,6 +2398,9 @@ class _HomeScreenState extends State<HomeScreen>
                     if (_selectedTabIndex == index) return;
                     HapticFeedback.selectionClick();
                     setState(() => _selectedTabIndex = index);
+                    // New section always opens from the top, wherever
+                    // the previous section was scrolled to (28 Dec).
+                    _scrollHomeToTop();
                     if (index == 2) {
                       _loadOnlineTabIfNeeded();
                     }
@@ -2509,6 +2602,7 @@ class _HomeScreenState extends State<HomeScreen>
         onSelectSinglesGenre: (genre) {
           if (_selectedSinglesGenre == genre) return;
           HapticFeedback.selectionClick();
+          _scrollHomeToTop();
           setState(() {
             _selectedSinglesGenre = genre;
           });
@@ -3556,7 +3650,7 @@ class _HomeBody extends StatelessWidget {
           _SectionLabel(
             label: 'For You',
             icon: Icons.auto_awesome_rounded,
-            accentColor: accentColor,
+            accentColor: _sectionForYou,
           ),
           const SizedBox(height: 14),
           SkeletonHero(isDark: isDark),
@@ -3564,7 +3658,7 @@ class _HomeBody extends StatelessWidget {
           _SectionLabel(
             label: 'Trending Now',
             icon: Icons.trending_up_rounded,
-            accentColor: accentColor,
+            accentColor: _sectionTrending,
           ),
           const SizedBox(height: 14),
           SkeletonCardStrip(isDark: isDark),
@@ -3576,7 +3670,7 @@ class _HomeBody extends StatelessWidget {
           _SectionLabel(
             label: 'For You',
             icon: Icons.auto_awesome_rounded,
-            accentColor: accentColor,
+            accentColor: _sectionForYou,
             actionLabel: 'Play All',
             actionIcon: Icons.play_arrow_rounded,
             onAction: () => _playSectionItems(
@@ -3604,7 +3698,7 @@ class _HomeBody extends StatelessWidget {
           _SectionLabel(
             label: 'Trending Now',
             icon: Icons.trending_up_rounded,
-            accentColor: accentColor,
+            accentColor: _sectionTrending,
             actionLabel: 'Shuffle All',
             actionIcon: Icons.shuffle_rounded,
             onAction: () => _playSectionItems(
@@ -3632,7 +3726,7 @@ class _HomeBody extends StatelessWidget {
           _SectionLabel(
             label: 'New Releases',
             icon: Icons.new_releases_rounded,
-            accentColor: accentColor,
+            accentColor: _sectionNewReleases,
             actionLabel: 'Play All',
             actionIcon: Icons.play_arrow_rounded,
             onAction: () => _playSectionItems(
@@ -3660,7 +3754,7 @@ class _HomeBody extends StatelessWidget {
           _SectionLabel(
             label: hasRealRecents ? 'Jump Back In' : 'Recommended For You',
             icon: hasRealRecents ? Icons.history_rounded : Icons.recommend_rounded,
-            accentColor: accentColor,
+            accentColor: _sectionJumpBack,
             onSeeAll: () => onNavigateToLibrary('History'),
           ),
           const SizedBox(height: 14),
@@ -3677,7 +3771,7 @@ class _HomeBody extends StatelessWidget {
           _SectionLabel(
             label: 'Your Music',
             icon: Icons.library_music_rounded,
-            accentColor: accentColor,
+            accentColor: _sectionYourMusic,
             actionLabel: 'Shuffle All',
             actionIcon: Icons.shuffle_rounded,
             onAction: () => _playSectionItems(
@@ -3704,7 +3798,7 @@ class _HomeBody extends StatelessWidget {
           _SectionLabel(
             label: 'Because you listened to $becauseArtist',
             icon: Icons.favorite_rounded,
-            accentColor: accentColor,
+            accentColor: _sectionBecause,
             actionLabel: 'Play All',
             actionIcon: Icons.play_arrow_rounded,
             onAction: () => _playSectionItems(
@@ -3731,7 +3825,7 @@ class _HomeBody extends StatelessWidget {
           _SectionLabel(
             label: 'Your Top Genre · $topGenreLabel',
             icon: Icons.emoji_events_rounded,
-            accentColor: accentColor,
+            accentColor: _sectionTopGenre,
             actionLabel: 'Shuffle All',
             actionIcon: Icons.shuffle_rounded,
             onAction: () => _playSectionItems(
@@ -3759,7 +3853,7 @@ class _HomeBody extends StatelessWidget {
           _SectionLabel(
             label: 'Recordings',
             icon: Icons.mic_rounded,
-            accentColor: accentColor,
+            accentColor: _sectionRecordings,
           ),
           const SizedBox(height: 14),
           _RecordingsCard(
@@ -3774,7 +3868,7 @@ class _HomeBody extends StatelessWidget {
           _SectionLabel(
             label: 'More For You',
             icon: Icons.all_inclusive_rounded,
-            accentColor: accentColor,
+            accentColor: _sectionMoreForYou,
             actionLabel: moreForYouItems.isEmpty ? null : 'Play All',
             actionIcon: Icons.play_arrow_rounded,
             onAction: moreForYouItems.isEmpty
@@ -3883,7 +3977,7 @@ class _OfflineView extends StatelessWidget {
           _SectionLabel(
             label: 'Popular Songs',
             icon: Icons.trending_up_rounded,
-            accentColor: accentColor,
+            accentColor: _sectionPopular,
             actionLabel: 'Shuffle All',
             actionIcon: Icons.shuffle_rounded,
             onAction: () => _playSectionItems(
@@ -3912,7 +4006,7 @@ class _OfflineView extends StatelessWidget {
           _SectionLabel(
             label: hasRealRecents ? 'Jump Back In' : 'Recommended For You',
             icon: hasRealRecents ? Icons.history_rounded : Icons.recommend_rounded,
-            accentColor: accentColor,
+            accentColor: _sectionJumpBack,
             onSeeAll: () => onNavigateToLibrary('History'),
           ),
           const SizedBox(height: 14),
@@ -3929,7 +4023,7 @@ class _OfflineView extends StatelessWidget {
           _SectionLabel(
             label: 'Your Music',
             icon: Icons.library_music_rounded,
-            accentColor: accentColor,
+            accentColor: _sectionYourMusic,
             actionLabel: 'Shuffle All',
             actionIcon: Icons.shuffle_rounded,
             onAction: () => _playSectionItems(
@@ -3958,7 +4052,7 @@ class _OfflineView extends StatelessWidget {
           _SectionLabel(
             label: 'Recordings',
             icon: Icons.mic_rounded,
-            accentColor: accentColor,
+            accentColor: _sectionRecordings,
           ),
           const SizedBox(height: 14),
           _RecordingsCard(
@@ -4068,7 +4162,7 @@ class _OnlineView extends StatelessWidget {
         _OnlineSectionHeader(
           label: trendingLabel,
           icon: Icons.local_fire_department_rounded,
-          accentColor: onlineAccent,
+          accentColor: _sectionTrending,
           isDark: isDark,
           actionLabel: trendingTracks.isEmpty ? null : 'Play All',
           actionIcon: Icons.play_arrow_rounded,
@@ -4109,7 +4203,7 @@ class _OnlineView extends StatelessWidget {
         _OnlineSectionHeader(
           label: 'Curated Mixes',
           icon: Icons.album_rounded,
-          accentColor: onlineAccent,
+          accentColor: _sectionMixes,
           isDark: isDark,
           actionLabel: 'Shuffle All',
           actionIcon: Icons.shuffle_rounded,
@@ -4143,7 +4237,7 @@ class _OnlineView extends StatelessWidget {
         _OnlineSectionHeader(
           label: 'Singles & Fresh Tracks',
           icon: Icons.music_note_rounded,
-          accentColor: onlineAccent,
+          accentColor: _sectionSingles,
           isDark: isDark,
           actionLabel: singles.isEmpty ? null : 'Shuffle All',
           actionIcon: Icons.shuffle_rounded,
@@ -6582,13 +6676,13 @@ class _HeroCarouselState extends State<_HeroCarousel> {
                                 decoration: BoxDecoration(
                                   color: isOnline
                                       ? (isDark
-                                          ? onlineAccent.withValues(alpha: 0.35)
-                                          : onlineAccent.withValues(alpha: 0.20))
+                                          ? _onlineCloudTag.withValues(alpha: 0.35)
+                                          : _onlineCloudTag.withValues(alpha: 0.20))
                                       : _offlineTagPurple.withValues(alpha: 0.35),
                                   shape: BoxShape.circle,
                                   border: Border.all(
                                     color: isOnline
-                                        ? onlineAccent.withValues(alpha: 0.7)
+                                        ? _onlineCloudTag.withValues(alpha: 0.7)
                                         : _offlineTagPurple.withValues(alpha: 0.7),
                                     width: 1,
                                   ),
@@ -6601,8 +6695,8 @@ class _HeroCarouselState extends State<_HeroCarousel> {
                                     size: 14,
                                     color: isOnline
                                         ? (isDark
-                                            ? const Color(0xFFB4A5FF)
-                                            : onlineAccent)
+                                            ? _onlineCloudTagIcon
+                                            : _onlineCloudTag)
                                         : const Color(0xFFC4B5FD),
                                   ),
                                 ),
@@ -6965,13 +7059,13 @@ class _PopSongCardState extends State<_PopSongCard> {
                           decoration: BoxDecoration(
                             color: isOnline
                                 ? (widget.isDark
-                                    ? onlineAccent.withValues(alpha: 0.35)
-                                    : onlineAccent.withValues(alpha: 0.20))
+                                    ? _onlineCloudTag.withValues(alpha: 0.35)
+                                    : _onlineCloudTag.withValues(alpha: 0.20))
                                 : _offlineTagPurple.withValues(alpha: 0.35),
                             shape: BoxShape.circle,
                             border: Border.all(
                               color: isOnline
-                                  ? onlineAccent.withValues(alpha: 0.7)
+                                  ? _onlineCloudTag.withValues(alpha: 0.7)
                                   : _offlineTagPurple.withValues(alpha: 0.7),
                               width: 1,
                             ),
@@ -6984,8 +7078,8 @@ class _PopSongCardState extends State<_PopSongCard> {
                               size: 12,
                               color: isOnline
                                   ? (widget.isDark
-                                      ? const Color(0xFFB4A5FF)
-                                      : onlineAccent)
+                                      ? _onlineCloudTagIcon
+                                      : _onlineCloudTag)
                                   : const Color(0xFFC4B5FD),
                             ),
                           ),
@@ -7409,13 +7503,13 @@ class _MusicListSection extends StatelessWidget {
                                 decoration: BoxDecoration(
                                   color: isOnline
                                       ? (isDark
-                                          ? onlineAccent.withValues(alpha: 0.35)
-                                          : onlineAccent.withValues(alpha: 0.20))
+                                          ? _onlineCloudTag.withValues(alpha: 0.35)
+                                          : _onlineCloudTag.withValues(alpha: 0.20))
                                       : _offlineTagPurple.withValues(alpha: 0.35),
                                   shape: BoxShape.circle,
                                   border: Border.all(
                                     color: isOnline
-                                        ? onlineAccent.withValues(alpha: 0.7)
+                                        ? _onlineCloudTag.withValues(alpha: 0.7)
                                         : _offlineTagPurple.withValues(alpha: 0.7),
                                     width: 1,
                                   ),
@@ -7428,8 +7522,8 @@ class _MusicListSection extends StatelessWidget {
                                     size: 10,
                                     color: isOnline
                                         ? (isDark
-                                            ? const Color(0xFFB4A5FF)
-                                            : onlineAccent)
+                                            ? _onlineCloudTagIcon
+                                            : _onlineCloudTag)
                                         : const Color(0xFFC4B5FD),
                                   ),
                                 ),
@@ -7463,12 +7557,12 @@ class _MusicListSection extends StatelessWidget {
                                   margin: const EdgeInsets.only(right: 6),
                                   decoration: BoxDecoration(
                                     color: isOnline
-                                        ? onlineAccent.withValues(alpha: isDark ? 0.22 : 0.12)
+                                        ? _onlineCloudTag.withValues(alpha: isDark ? 0.22 : 0.12)
                                         : _offlineTagPurple.withValues(alpha: isDark ? 0.22 : 0.12),
                                     borderRadius: BorderRadius.circular(4),
                                     border: Border.all(
                                       color: isOnline
-                                          ? onlineAccent.withValues(alpha: 0.4)
+                                          ? _onlineCloudTag.withValues(alpha: 0.4)
                                           : _offlineTagPurple.withValues(alpha: 0.45),
                                       width: 0.8,
                                     ),
@@ -7479,7 +7573,7 @@ class _MusicListSection extends StatelessWidget {
                                       Icon(
                                         isOnline ? Icons.cloud_rounded : Icons.phone_android_rounded,
                                         size: 9.5,
-                                        color: isOnline ? onlineAccent : _offlineTagPurple,
+                                        color: isOnline ? _onlineCloudTag : _offlineTagPurple,
                                       ),
                                       const SizedBox(width: 3),
                                       Text(
@@ -7488,7 +7582,7 @@ class _MusicListSection extends StatelessWidget {
                                           fontFamily: AppTypography.uiFont,
                                           fontSize: 9.5,
                                           fontWeight: FontWeight.w700,
-                                          color: isOnline ? onlineAccent : _offlineTagPurple,
+                                          color: isOnline ? _onlineCloudTag : _offlineTagPurple,
                                         ),
                                       ),
                                     ],

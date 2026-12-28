@@ -29,18 +29,17 @@ class PremiumSectionIcon extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final radius = size * 0.36;
-    // Deep, muted gradient: accent pulled toward black, second stop
-    // pulled toward a dusky rose so the tile has depth without shine.
+    // Section hue stays pure (user 28 Dec: har section icon +
+    // Play/Shuffle button ka apna color theme — Trending orange,
+    // Mixes fuchsia, Singles sky...). The old dusky-rose second
+    // stop pulled every section back toward purple; now both stops
+    // are shades of the section colour itself, deep not shiny.
     final start = Color.lerp(
       accentColor,
       const Color(0xFF05070F),
-      isDark ? 0.45 : 0.08,
+      isDark ? 0.30 : 0.05,
     )!;
-    final end = Color.lerp(
-      accentColor,
-      const Color(0xFF7A2448),
-      isDark ? 0.55 : 0.25,
-    )!;
+    final end = Color.lerp(accentColor, Colors.white, isDark ? 0.18 : 0.10)!;
 
     return Container(
       width: size,
@@ -123,16 +122,14 @@ class PremiumSectionAction extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    // Same pure section hue as the icon tile beside it, so icon +
+    // Play All/Shuffle All read as one colour theme per section.
     final start = Color.lerp(
       accentColor,
-      const Color(0xFF1B1035),
-      isDark ? 0.30 : 0.05,
+      const Color(0xFF05070F),
+      isDark ? 0.22 : 0.04,
     )!;
-    final end = Color.lerp(
-      accentColor,
-      const Color(0xFF8A2A5C),
-      isDark ? 0.45 : 0.20,
-    )!;
+    final end = Color.lerp(accentColor, Colors.white, isDark ? 0.16 : 0.08)!;
 
     return Material(
       color: Colors.transparent,
