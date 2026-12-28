@@ -570,6 +570,35 @@ class YoutubeService {
   String? _lastSearchInnertubeToken;
   bool _lastSearchUsedInnertube = false;
 
+  /// Manual search = what YouTube itself shows for that query, in
+  /// YouTube's own order. NO duration cap, compilation, non-music,
+  /// negative-keyword or same-song filtering here: those rules are
+  /// for auto-generated feed/queue only. Applying them to manual
+  /// search hid real results for ANY query — e.g. an 18:36 full
+  /// version was dropped as a "compilation" purely for being over
+  /// 15 minutes, while YouTube shows it first. The user typed the
+  /// query; every version/result YouTube returns must show.
+  static List<OnlineSearchResult> mapManualSearchResults(
+      Iterable<Video> videos) {
+    final results = <OnlineSearchResult>[];
+    final seenIds = <String>{};
+    for (final v in videos) {
+      if (!seenIds.add(v.id.value)) continue;
+      results.add(
+        OnlineSearchResult(
+          id: v.id.value,
+          title: v.title,
+          artist: v.author,
+          thumbnailUrl: 'https://i.ytimg.com/vi/${v.id.value}/hqdefault.jpg',
+          duration: v.duration == null ? null : formatDuration(v.duration),
+          source: 'YouTube',
+          previewUrl: null,
+        ),
+      );
+    }
+    return results;
+  }
+
   List<OnlineSearchResult> _mapVideos(
     Iterable<Video> videos, {
     String? query,
@@ -577,29 +606,7 @@ class YoutubeService {
     bool isManualSearch = false,
   }) {
     if (isManualSearch) {
-      final List<OnlineSearchResult> results = [];
-      for (final v in videos) {
-        if (v.duration == null) continue;
-        final sec = v.duration!.inSeconds;
-        if (sec < 15 || sec > 10800) continue;
-        if (isCompilation(v.title, sec,
-            targetGenre: targetGenre, query: query)) {
-          continue;
-        }
-
-        results.add(
-          OnlineSearchResult(
-            id: v.id.value,
-            title: v.title,
-            artist: v.author,
-            thumbnailUrl: 'https://i.ytimg.com/vi/${v.id.value}/hqdefault.jpg',
-            duration: formatDuration(v.duration),
-            source: 'YouTube',
-            previewUrl: null,
-          ),
-        );
-      }
-      return results;
+      return mapManualSearchResults(videos);
     }
 
     final bool allowDevotional =
@@ -1017,14 +1024,64 @@ class YoutubeService {
     return results;
   }
 
+  /// YouTube's own search suggestions (the list YouTube shows while
+  /// typing), localised for this app's audience (gl=PK). The
+  /// youtube_explode helper hardcodes gl=en, so its suggestions did
+  /// not match what YouTube shows the user; query the suggest
+  /// endpoint directly and only fall back to the helper on failure.
   Future<List<String>> getQuerySuggestions(String query) async {
     final clean = query.trim();
     if (clean.isEmpty) return [];
+    try {
+      final uri = Uri.https(
+        'suggestqueries-clients6.youtube.com',
+        '/complete/search',
+        {
+          'client': 'youtube',
+          'hl': 'en',
+          'gl': 'PK',
+          'q': clean,
+          'callback': 'func',
+        },
+      );
+      final response = await http
+          .get(uri, headers: const {
+            'user-agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          })
+          .timeout(const Duration(seconds: 6));
+      final parsed = parseSuggestResponse(response.body);
+      if (parsed.isNotEmpty) return parsed;
+    } catch (_) {}
     try {
       final suggestions = await _yt.search
           .getQuerySuggestions(clean)
           .timeout(const Duration(seconds: 8));
       return suggestions.toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  @visibleForTesting
+  static List<String> parseSuggestResponse(String body) {
+    try {
+      final start = body.indexOf('func(');
+      if (start < 0) return [];
+      final jsonStr = body.substring(start + 5, body.lastIndexOf(')'));
+      final data = jsonDecode(jsonStr) as List<dynamic>;
+      if (data.length < 2 || data[1] is! List) return [];
+      final out = <String>[];
+      final seen = <String>{};
+      for (final e in data[1] as List<dynamic>) {
+        final text =
+            e is List && e.isNotEmpty ? e[0].toString() : e.toString();
+        final clean = text.trim();
+        if (clean.isNotEmpty && seen.add(clean.toLowerCase())) {
+          out.add(clean);
+        }
+      }
+      return out;
     } catch (_) {
       return [];
     }

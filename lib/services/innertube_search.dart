@@ -301,9 +301,11 @@ class InnertubeSearchClient {
       Map<String, dynamic> data, Map<String, dynamic> parsed) {
     final videos = (parsed['videos'] as List).cast<Map<String, dynamic>>();
     var token = parsed['token'] as String?;
-    if (videos.isNotEmpty && token != null && token.isNotEmpty) {
-      return parsed;
-    }
+    // Always walk: YouTube also puts real results inside shelves
+    // (e.g. "People also watched") outside the main item sections.
+    // Returning early when the main list + token existed silently
+    // dropped those results from every search. Main order is kept;
+    // shelf-only videos append after, deduped by id.
     final seenIds = videos.map((v) => v['id'] as String).toSet();
     _walkForVideosAndToken(data, videos, seenIds, (t) => token ??= t);
     return {'videos': videos, 'token': token};
@@ -400,8 +402,10 @@ class InnertubeSearchClient {
               : null) ??
           'Unknown';
 
-      final channelId = _channelId(renderer);
-      if (channelId == null) return null;
+      // A missing/invalid channel id must not drop the video:
+      // some renderers omit owner navigation. Use a placeholder
+      // channel (same as radio rows) and keep the result.
+      final channelId = _channelId(renderer) ?? 'UC0000000000000000000000';
 
       final description =
           _runsText(_firstSnippet(renderer['detailedMetadataSnippets'])) ?? '';

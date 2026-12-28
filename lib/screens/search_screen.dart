@@ -124,7 +124,7 @@ class _SearchScreenState extends State<SearchScreen>
   final List<String> _onlineRecentSearches = [];
   List<String> _liveSuggestions = [];
   Timer? _suggestDebounce;
-  String _activeOnlineCategory = 'Songs';
+  int _suggestRequestId = 0;
 
   Timer? _debounce;
   List<OnlineSearchResult> _onlineResults = [];
@@ -666,7 +666,7 @@ class _SearchScreenState extends State<SearchScreen>
       return;
     }
 
-    _suggestDebounce = Timer(const Duration(milliseconds: 180), () async {
+    _suggestDebounce = Timer(const Duration(milliseconds: 120), () async {
       if (!mounted) return;
       if (_isLocalMode) {
         final q = clean.toLowerCase();
@@ -687,10 +687,13 @@ class _SearchScreenState extends State<SearchScreen>
           setState(() => _liveSuggestions = matches.toList());
         }
       } else {
+        final requestId = ++_suggestRequestId;
         try {
           final res = await _youtubeService.getQuerySuggestions(clean);
-          if (mounted && _query == text) {
-            setState(() => _liveSuggestions = res.take(8).toList());
+          // Only the latest keystroke's suggestions may land; a slow
+          // earlier response must not overwrite newer suggestions.
+          if (mounted && requestId == _suggestRequestId && _query == text) {
+            setState(() => _liveSuggestions = res.take(10).toList());
           }
         } catch (_) {}
       }
@@ -1342,62 +1345,6 @@ class _SearchScreenState extends State<SearchScreen>
     }
     return Column(
       children: [
-        if (_liveSuggestions.isNotEmpty) ...[
-          SizedBox(
-            height: 36,
-            child: ListView.separated(
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              scrollDirection: Axis.horizontal,
-              physics: const BouncingScrollPhysics(),
-              cacheExtent: 800,
-              itemCount: _liveSuggestions.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (context, i) {
-                final s = _liveSuggestions[i];
-                return GestureDetector(
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    _controller.text = s;
-                    _controller.selection = TextSelection.fromPosition(
-                        TextPosition(offset: s.length));
-                    _runSearch(s);
-                    _commitToHistory(s);
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: isDark
-                          ? Colors.white.withValues(alpha: 0.08)
-                          : Colors.white.withValues(alpha: 0.9),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: widget.accentColor.withValues(alpha: 0.25),
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.search_rounded, size: 13, color: widget.accentColor),
-                        const SizedBox(width: 6),
-                        Text(
-                          s,
-                          style: TextStyle(
-                            fontFamily: AppTypography.uiFont,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: _SC.primary(isDark),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-          const SizedBox(height: 10),
-        ],
         Expanded(
           child: ListView.separated(
             key: const ValueKey('local_results'),
@@ -1496,92 +1443,7 @@ class _SearchScreenState extends State<SearchScreen>
       );
     }
 
-    final categories = ['Songs', 'Videos', 'Artists', 'Albums'];
-    return Column(
-      children: [
-        if (_liveSuggestions.isNotEmpty) ...[
-          SizedBox(
-            height: 36,
-            child: ListView.separated(
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              scrollDirection: Axis.horizontal,
-              physics: const BouncingScrollPhysics(),
-              cacheExtent: 800,
-              itemCount: _liveSuggestions.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (context, i) {
-                final s = _liveSuggestions[i];
-                return GestureDetector(
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    _controller.text = s;
-                    _controller.selection = TextSelection.fromPosition(
-                        TextPosition(offset: s.length));
-                    _runSearch(s);
-                    _commitToHistory(s);
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: isDark
-                          ? Colors.white.withValues(alpha: 0.08)
-                          : Colors.white.withValues(alpha: 0.9),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: onlineAccent.withValues(alpha: 0.25),
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.search_rounded, size: 13, color: onlineAccent),
-                        const SizedBox(width: 6),
-                        Text(
-                          s,
-                          style: TextStyle(
-                            fontFamily: AppTypography.uiFont,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: _SC.primary(isDark),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-          const SizedBox(height: 10),
-        ],
-        SizedBox(
-          height: 40,
-          child: ListView.separated(
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            scrollDirection: Axis.horizontal,
-            physics: const BouncingScrollPhysics(),
-            cacheExtent: 800,
-            itemCount: categories.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 8),
-            itemBuilder: (context, i) {
-              final selected = _activeOnlineCategory == categories[i];
-              return PremiumPill(
-                label: categories[i],
-                selected: selected,
-                isDark: isDark,
-                accentColor: onlineAccent,
-                showCheck: true,
-                onTap: () =>
-                    setState(() => _activeOnlineCategory = categories[i]),
-              );
-            },
-          ),
-        ),
-        const SizedBox(height: 12),
-        Expanded(
-          child: RefreshIndicator(
+    return RefreshIndicator(
             color: onlineAccent,
             onRefresh: () async => _runOnlineSearchDebounced(_query),
             child: ListView.separated(
@@ -1617,9 +1479,6 @@ class _SearchScreenState extends State<SearchScreen>
                 );
               },
             ),
-          ),
-        ),
-      ],
     );
   }
 
