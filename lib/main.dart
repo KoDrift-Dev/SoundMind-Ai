@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
@@ -22,15 +25,42 @@ late final SoundMindAudioHandler audioHandler;
 /// Global navigator key for notification action routing.
 final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 
+/// Errors that are not app crashes: failed thumbnail/network loads,
+/// framework assertions, and a plugin channel with no native handler on
+/// that device (MissingPluginException — e.g. the 28 Dec 2026
+/// MethodChannel_invokeMethod event from a second user's phone, where the
+/// app kept running but Crashlytics showed a "crash" and crash-free
+/// dropped to 50%). Recording these as fatal made Crashlytics report
+/// 188 "crashes" on 26 Dec 2026 when the app never crashed.
+bool _isNonFatalError(Object error, {String? library}) {
+  if (error is HttpException ||
+      error is SocketException ||
+      error is TimeoutException ||
+      error is AssertionError ||
+      error is MissingPluginException) {
+    return true;
+  }
+  return library?.contains('image resource') ?? false;
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   // Initialize Firebase and Firebase Crashlytics
   try {
     await Firebase.initializeApp();
-    FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterFatalError;
+    FlutterError.onError = (details) {
+      if (kDebugMode) FlutterError.presentError(details);
+      if (_isNonFatalError(details.exception, library: details.library)) {
+        FirebaseCrashlytics.instance
+            .recordFlutterError(details, fatal: false);
+      } else {
+        FirebaseCrashlytics.instance.recordFlutterFatalError(details);
+      }
+    };
     PlatformDispatcher.instance.onError = (error, stack) {
-      FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
+      FirebaseCrashlytics.instance
+          .recordError(error, stack, fatal: !_isNonFatalError(error));
       return true;
     };
   } catch (e) {

@@ -290,15 +290,32 @@ class _SearchScreenState extends State<SearchScreen>
   Future<void> _toggleVoiceSearch() async {
     HapticFeedback.mediumImpact();
     if (_isListening) {
-      await _speech.stop();
+      try {
+        await _speech.stop();
+      } catch (_) {}
       if (mounted) setState(() => _isListening = false);
       return;
     }
-    
-    // Check and request microphone permission
-    var status = await Permission.microphone.status;
-    if (!status.isGranted) {
-      status = await Permission.microphone.request();
+
+    // Check and request microphone permission. Guarded: a device with no
+    // native handler for the permission/speech plugin must degrade to
+    // "not available", never an uncaught MissingPluginException.
+    PermissionStatus status;
+    try {
+      status = await Permission.microphone.status;
+      if (!status.isGranted) {
+        status = await Permission.microphone.request();
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content:
+                Text('Speech recognition is not available on this device.'),
+          ),
+        );
+      }
+      return;
     }
     if (!mounted) return;
     final isDark = Theme.of(context).brightness == Brightness.dark;

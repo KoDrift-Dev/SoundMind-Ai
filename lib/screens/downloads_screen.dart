@@ -842,7 +842,14 @@ class DownloadsSubTabsWidgetState extends State<DownloadsSubTabsWidget>
         );
       }
     } else {
-      await Share.share('${task.title} by ${task.artist}');
+      try {
+        await Share.share('${task.title} by ${task.artist}');
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not share file.')),
+        );
+      }
     }
   }
 
