@@ -1,0 +1,16 @@
+name: ✨ Feature request
+description: An idea that would make SoundMind AI better.
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: What should SoundMind AI do that it doesn't today?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why would it help?
